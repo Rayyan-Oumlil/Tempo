@@ -6,6 +6,9 @@ WORK = Path(tempfile.mkdtemp(prefix="tempo-mutate-")) / "copy"
 M = [
     ('net cap one-sided', 'exposure.py', 'return abs(net(book)) <= equity', 'return net(book) <= equity'),
     ('net cap boundary exclusive', 'exposure.py', '<= equity * MAX_NET_PCT / 100', '< equity * MAX_NET_PCT / 100'),
+    ('gross cap uses net', 'exposure.py', 'return gross(book) <= equity', 'return abs(net(book)) <= equity'),
+    ('gross cap boundary exclusive', 'exposure.py', '<= equity * MAX_GROSS_PCT / 100', '< equity * MAX_GROSS_PCT / 100'),
+    ('gross cap accepts bad equity', 'exposure.py', 'raise ValueError("equity must be positive")\n    return gross', 'pass\n    return gross'),
     ('beta ignored', 'exposure.py', 'sum(p["notional"] * p["beta"] for p in book)', 'sum(p["notional"] for p in book)'),
     ('hedge side inverted', 'exposure.py', 'Hedge("SELL" if exposure > 0 else "BUY", abs(exposure))', 'Hedge("BUY" if exposure > 0 else "SELL", abs(exposure))'),
     ('no minimum ticket', 'exposure.py', 'if abs(exposure) < equity * MIN_HEDGE_PCT / 100:', 'if abs(exposure) < 0:'),

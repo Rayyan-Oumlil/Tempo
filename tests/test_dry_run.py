@@ -18,6 +18,13 @@ def test_sizes_signs_and_hedges_a_long_book():
     assert not p.net_ok and "ABOVE CAP" in render(p, EQ)
 
 
+def test_a_book_that_nets_to_zero_can_still_break_the_total_limit():
+    p = plan_day([row(f"S{i}", d=1 if i % 2 else -1) for i in range(8)], EQ, RULES)   # 8 x 15% = 120% gross, net 0
+    assert p.net_ok and not p.gross_ok and "GROSS EXPOSURE ABOVE CAP" in render(p, EQ)
+    inside = plan_day([row("A"), row("B", d=-1)], EQ, RULES)
+    assert inside.gross_ok and "gross within cap" in render(inside, EQ)
+
+
 def test_shorts_net_out_and_skips_are_named_never_guessed():
     p = plan_day([row("A"), row("B", d=-1), row("C", vol=None), row("D", price=None), row("E", vol=0.0)], EQ, RULES)
     assert p.net == 0 and p.net_ok and p.hedge is None
@@ -28,7 +35,7 @@ def test_missing_beta_is_an_error_and_an_empty_day_is_fine():
     with pytest.raises(ValueError):
         plan_day([row("A", beta=None)], EQ, RULES)
     p = plan_day([], EQ, RULES)
-    assert p.book == () and p.net_ok and "none needed" in render(p, EQ)
+    assert p.book == () and p.net_ok and p.gross_ok and "none needed" in render(p, EQ)
 
 
 def test_signals_become_rows_and_a_symbol_without_beta_is_named_not_defaulted():

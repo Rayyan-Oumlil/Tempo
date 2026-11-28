@@ -9,6 +9,8 @@ M = [
     ("sizing skip dropped", "dry_run.py", "if s.shares == 0:", "if False:"),
     ("direction ignored", "dry_run.py", '"notional": r["direction"] * s.notional', '"notional": s.notional'),
     ("net cap not checked", "dry_run.py", "net_within_cap(book, equity) if book else True", "True"),
+    ("gross cap not checked", "dry_run.py", "gross_within_cap(book, equity), gross(book)", "True, gross(book)"),
+    ("gross warning hidden", "dry_run.py", '"gross within cap" if plan.gross_ok else "GROSS EXPOSURE ABOVE CAP"', '"gross within cap"'),
     ("hedge dropped", "dry_run.py", "hedge_order(book, equity), net_within_cap", "None, net_within_cap"),
     ("cap warning hidden", "dry_run.py", '"net within cap" if plan.net_ok else "NET EXPOSURE ABOVE CAP"', '"net within cap"'),
     ("no beta defaulted to 1", "dry_run.py", "beta = beta_of(s[" + chr(34) + "symbol" + chr(34) + "])", "beta = beta_of(s[" + chr(34) + "symbol" + chr(34) + "]) or 1.0"),

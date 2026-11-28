@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from typing import Callable
 
-from tempo.exposure import Hedge, gross, hedge_order, net, net_within_cap
+from tempo.exposure import Hedge, gross, gross_within_cap, hedge_order, net, net_within_cap
 from tempo.sizing import SizingRules, size_position
 
 TARGET_RISK_PCT = 0.3   # PROPOSED, not yet chosen by the owner
@@ -24,6 +24,7 @@ class Plan:
     skipped: tuple[tuple[str, str], ...]   # (symbol, reason)
     hedge: Hedge | None
     net_ok: bool
+    gross_ok: bool
     gross: float
     net: float
 
@@ -40,12 +41,14 @@ def plan_day(rows: list[dict], equity: float, rules: SizingRules) -> Plan:
             skipped.append((r["symbol"], s.status))
             continue
         book.append({"symbol": r["symbol"], "notional": r["direction"] * s.notional, "beta": r["beta"], "shares": s.shares})
-    return Plan(tuple(book), tuple(skipped), hedge_order(book, equity), net_within_cap(book, equity) if book else True, gross(book), net(book))
+    return Plan(tuple(book), tuple(skipped), hedge_order(book, equity), net_within_cap(book, equity) if book else True,
+                gross_within_cap(book, equity), gross(book), net(book))
 
 
 def render(plan: Plan, equity: float) -> str:
     lines = [f"dry run only, no orders: {len(plan.book)} sized, {len(plan.skipped)} skipped; gross {plan.gross / equity:.0%} net {plan.net / equity:+.1%} of equity"]
     lines.append("net within cap" if plan.net_ok else "NET EXPOSURE ABOVE CAP")
+    lines.append("gross within cap" if plan.gross_ok else "GROSS EXPOSURE ABOVE CAP")
     lines.append(f"SPY hedge: {plan.hedge.side} {plan.hedge.notional:,.0f} USD" if plan.hedge else "SPY hedge: none needed")
     lines += [f"skipped {sym}: {why}" for sym, why in plan.skipped]
     return "\n".join(lines)
@@ -98,7 +101,7 @@ def main(argv: list[str]) -> int:  # pragma: no cover - needs Gateway
         ib.disconnect()
     plan = plan_day(rows, equity, SizingRules(TARGET_RISK_PCT, FLOOR_PCT))
     print(f"signals of {day}: {len(signals)}, equity {equity:,.0f}")
-    print(render(Plan(plan.book, plan.skipped + tuple(no_beta), plan.hedge, plan.net_ok, plan.gross, plan.net), equity))
+    print(render(dataclasses.replace(plan, skipped=plan.skipped + tuple(no_beta)), equity))
     return 0
 
 

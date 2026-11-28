@@ -1,6 +1,6 @@
 import pytest
 
-from tempo.exposure import Hedge, beta_exposure, check_sector_cap, hedge_order, net_within_cap
+from tempo.exposure import Hedge, beta_exposure, check_sector_cap, gross_within_cap, hedge_order, net_within_cap
 
 
 def pos(sym, notional, beta=1.0, sector="tech"):
@@ -14,6 +14,15 @@ def test_net_cap_is_ten_percent_of_equity_either_side():
     assert not net_within_cap([pos("A", -3000), pos("B", 500)], 20_000)
     with pytest.raises(ValueError):
         net_within_cap([], 0)
+
+
+def test_gross_cap_counts_longs_and_shorts_together():
+    assert gross_within_cap([pos("A", 12_000), pos("B", -8_000)], 20_000)         # gross exactly 100%, net 20%
+    assert not gross_within_cap([pos("A", 10_001), pos("B", -10_000)], 20_000)    # net is almost zero, gross is above
+    assert gross_within_cap([], 20_000)
+    for equity in (0, -1.0, float("nan")):
+        with pytest.raises(ValueError):
+            gross_within_cap([], equity)
 
 
 def test_beta_exposure_weights_each_position():

@@ -2,6 +2,7 @@
 
 book:   [{"symbol", "notional" (signed USD: long +, short -), "beta", "sector"}]
 net exposure  = sum of signed notionals; it must stay within MAX_NET_PCT of equity.
+gross         = sum of absolute notionals; it should stay within MAX_GROSS_PCT of equity. Per-name and net caps do not bound it.
 beta exposure = sum of notional x beta (USD of SPY-equivalent). hedge_order() returns the single SPY trade that cancels it, or None when
                 it is already small (below MIN_HEDGE_PCT of equity: a ticket that small costs more commission than the risk it removes).
 sector cap    = no sector may hold more than MAX_SECTOR_SHARE of GROSS exposure; check_sector_cap() names offenders, it never trims.
@@ -13,6 +14,7 @@ import math
 from dataclasses import dataclass
 
 MAX_NET_PCT = 10.0
+MAX_GROSS_PCT = 100.0    # no borrowing; chosen by the owner 2026-11-28
 MIN_HEDGE_PCT = 1.0
 MAX_SECTOR_SHARE = 0.15
 
@@ -43,6 +45,12 @@ def net(book: list[dict]) -> float:
 def beta_exposure(book: list[dict]) -> float:
     _check(book)
     return sum(p["notional"] * p["beta"] for p in book)
+
+
+def gross_within_cap(book: list[dict], equity: float) -> bool:
+    if not (math.isfinite(equity) and equity > 0):
+        raise ValueError("equity must be positive")
+    return gross(book) <= equity * MAX_GROSS_PCT / 100
 
 
 def net_within_cap(book: list[dict], equity: float) -> bool:
