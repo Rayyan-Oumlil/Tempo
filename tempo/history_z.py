@@ -137,7 +137,6 @@ def independence(sleeves: dict[str, pd.Series], days: pd.DatetimeIndex) -> tuple
 
 def main(data_dir: Path = Path("data/z")) -> int:  # pragma: no cover - reads the local data
     trials = prior_daily_sharpes()
-    results: dict[str, tuple[pd.Series, str, float, int]] = {}
     verdicts: dict[str, bool] = {}
     n_total = len(trials) + 5
     print(f"WORKSTREAM Z verdicts (protocol Z1-Z5; global N = 17, Deflated Sharpe N = {n_total})\n")
