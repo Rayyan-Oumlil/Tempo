@@ -21,7 +21,7 @@ Exits are never refused by any limit (checked), so an X4 sell cannot be blocked 
 
 **Found when the server was checked the same day:**
 
-- **8. Exits never run on early-close days.** The exit jobs start at 15:46 ET, the market closes at 13:00 and `exits_allowed` is then false. On 2026-11-27 eight positions due that day stayed open; they are due again on the next trading day. Next early close: 2026-12-24. Open.
+- **8. Exits never run on early-close days.** The exit jobs start at 15:46 ET, the market closes at 13:00 and `exits_allowed` is then false. On 2026-11-27 eight positions due that day stayed open; they are due again on the next trading day. Next early close: 2026-12-24. Fixed in `deploy/crontab` the same day with exit runs at 12:46, 12:50 and 12:55; the server needs those three lines added.
 - Opposite signals on one symbol net to zero at the broker while the journal tracks both. The exit code never closes more than is held, so no wrong order results, but those fills are lost to the slippage report.
 - The server crontab has an `x4_trade` line that `deploy/crontab` lacks, so item 4's "no cron line" applies to the repository only. Reinstalling the crontab from the repository would drop it.
 

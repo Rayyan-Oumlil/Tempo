@@ -68,3 +68,16 @@ def test_gateway_gets_a_full_login_every_night_after_the_ibkr_reset_and_the_watc
     minute, hour = int(m.group(1)), int(m.group(2))
     assert (hour, minute) > (MAINTENANCE_END.hour, MAINTENANCE_END.minute + 20)   # IBKR's reset ends about 00:45 ET
     assert hour < 3                                                               # still a night, far from the 06:30 morning job
+
+
+def test_exits_can_run_on_every_early_close_day():
+    """The market closes at 13:00 on those days, so the 15:46-15:55 runs find it shut (8 exits missed on 2026-11-27)."""
+    from datetime import datetime
+
+    from tempo.hours import EARLY_CLOSE_DAYS, EASTERN
+    from tempo.paper_run import exits_allowed
+    exits = [(h, m, job) for h, m, job in _cron_times() if job.startswith("exits")]
+    assert EARLY_CLOSE_DAYS
+    for day in EARLY_CLOSE_DAYS:
+        open_runs = [job for h, m, job in exits if exits_allowed(datetime(day.year, day.month, day.day, h, m, tzinfo=EASTERN))]
+        assert len(open_runs) >= 2 and "exits --final" in open_runs, (day, open_runs)
