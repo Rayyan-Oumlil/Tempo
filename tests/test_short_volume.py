@@ -3,6 +3,8 @@ from datetime import date
 import pytest
 
 from tempo.short_volume import SOURCE, candidates, ratio, record_signals, zscores
+from tempo.snapshots import Borrow
+from tempo.tradeable import untradeable_reason
 from tests.test_ledger import make_ledger
 
 
@@ -54,5 +56,14 @@ def test_signals_are_recorded_once_with_the_registered_cost(tmp_path):
     picks = [("AAA", -1), ("BBB", 1)]
     first = record_signals(picks, info, date(2026, 11, 11), ledger)
     assert [r["signal_id"] for r in first] == [f"{SOURCE}:AAA:20261111", f"{SOURCE}:BBB:20261111"]
-    assert first[0]["features"] == {"round_trip_cost": 0.002, "z": 3.142} and first[0]["direction"] == -1
+    assert first[0]["features"] == {"round_trip_cost": 0.002, "z": 3.142, "borrow_known": False} and first[0]["direction"] == -1
     assert record_signals(picks, info, date(2026, 11, 11), ledger) == []            # a rerun adds nothing
+
+
+def test_short_volume_signals_log_the_borrow_terms_of_each_symbol(tmp_path):
+    info = {"AAA": {"close": 10.0, "z": 3.0}, "BBB": {"close": 20.0, "z": -2.0}}
+    borrow = {"AAA": Borrow(rebate=-1.0, fee=40.0, available=0, capped=False)}
+    short, long = record_signals([("AAA", -1), ("BBB", 1)], info, date(2026, 11, 11), make_ledger(tmp_path), borrow=borrow)
+    assert short["features"]["borrow_known"] is True and short["features"]["borrow_available"] == 0
+    assert short["features"]["borrow_fee"] == 40.0 and untradeable_reason(short)
+    assert long["features"]["borrow_known"] is False        # absent from the file: unknown, never zero

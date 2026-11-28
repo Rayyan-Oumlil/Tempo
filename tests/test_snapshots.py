@@ -117,3 +117,25 @@ def test_a_stale_or_malformed_shortstock_file_is_not_kept(tmp_path):
     with pytest.raises(sn.SnapshotError):
         sn.collect_shortstock(date(2026, 11, 12), lambda: b"garbage", snap=tmp_path)
     assert not list((tmp_path / "ibkr_shortstock").glob("*.txt.gz")) if (tmp_path / "ibkr_shortstock").exists() else True
+
+
+def test_the_shortstock_only_run_collects_that_file_and_nothing_else(monkeypatch, capsys):
+    got = []
+    monkeypatch.setattr(sn, "collect_shortstock", lambda today: got.append(today) or "saved")
+    for name in ("collect_finra", "collect_ftd", "collect_fred"):
+        monkeypatch.setattr(sn, name, lambda *a, **k: pytest.fail("only the short-stock file was asked for"))
+    assert sn.main(["shortstock"]) == 0 and len(got) == 1
+    assert "short-stock file: saved" in capsys.readouterr().out
+
+
+def test_the_shortstock_only_run_fails_loudly_on_a_stale_file(monkeypatch, capsys):
+    def stale(today):
+        raise sn.SnapshotError("short-stock file is stale")
+
+    monkeypatch.setattr(sn, "collect_shortstock", stale)
+    assert sn.main(["shortstock"]) == 1 and "stale" in capsys.readouterr().err
+
+
+def test_an_unknown_snapshot_argument_is_refused():
+    with pytest.raises(SystemExit):
+        sn.main(["shortstok"])

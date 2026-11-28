@@ -4,8 +4,8 @@ Usage: IBKR_READONLY=0 python -m tempo.kill
 
 1. mode -> reduce_only (new entries are refused until you run: python -m tempo.state normal)
 2. reqGlobalCancel (cancels the orders of EVERY client id, see docs/ibkr-gotchas.md), then confirm none remain
-3. flatten longs and shorts (regular hours only; when the market is closed the orders are cancelled but the
-   positions remain, and the result says so)
+3. flatten longs and shorts. Crypto is closed at any hour. Stocks only in regular hours: when the market is closed
+   their orders are cancelled but the positions remain, and the result says so
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from tempo.config import load_config
-from tempo.flatten import SETTLE_SECONDS, flatten_positions
+from tempo.flatten import SETTLE_SECONDS, flatten_positions, is_crypto
 from tempo.health import Check
 from tempo.hours import is_regular_hours
 from tempo.ibkr import connect
@@ -34,12 +34,17 @@ def kill(ib, *, journal: Journal, limits: Limits, state_path: Path = STATE_FILE,
     cancelled = wait_until(ib, lambda: not ib.reqAllOpenOrders(), SETTLE_SECONDS)
     checks.append(Check("cancel", cancelled, "no open orders" if cancelled else f"{len(ib.reqAllOpenOrders())} still open"))
     open_positions = [p for p in ib.positions() if p.position]
+    crypto_only = False
     if open_positions and not is_regular_hours(now):
-        checks.append(Check("flatten", False, f"market closed: {len(open_positions)} position(s) remain "
-                            "(orders were cancelled; flatten when the market opens)"))
-        return checks
+        waiting = [p for p in open_positions if not is_crypto(p.contract)]
+        if waiting:
+            checks.append(Check("flatten", False, f"market closed: {len(waiting)} position(s) remain "
+                                "(orders were cancelled; flatten when the market opens)"))
+            if len(waiting) == len(open_positions):
+                return checks
+        crypto_only = True
     return checks + flatten_positions(ib, journal=journal, limits=limits, state_path=state_path, now=now,
-                                      wait_seconds=wait_seconds)
+                                      wait_seconds=wait_seconds, crypto_only=crypto_only)
 
 
 def main() -> int:

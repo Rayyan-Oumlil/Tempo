@@ -16,6 +16,8 @@ MUTATIONS = {
     "truncated finra file accepted": (SN, "if len(out) < FINRA_MIN_ROWS:", "if len(out) < 0:"),
     "unexpected finra header accepted": (SN, "if not lines or lines[0].strip() != FINRA_HEADER:", "if not lines:"),
     "malformed download kept": (SN, "parse_short_volume(raw.decode(", "(lambda *a: None)(raw.decode("),
+    "borrow terms not logged": (SV, ", **borrow_features(symbol, borrow)", ""),
+    "shortstock-only run collects everything": (SN, 'if argv == ["shortstock"]:', "if False:"),
     "ftd period walks forward": (SN, "            m -= 1\n            if m == 0:\n                y, m = y - 1, 12\n    return out", "            m += 1\n            if m == 0:\n                y, m = y - 1, 12\n    return out"),
 }
 

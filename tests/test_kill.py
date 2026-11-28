@@ -96,3 +96,52 @@ def test_kill_with_a_sticky_order_still_cancels_what_it_can_and_names_the_proble
     assert any("still open" in c.detail for c in checks if c.name == "cancel")
     assert any("cancel not confirmed" in c.detail for c in checks)
     assert ib.held["SPY"] == 3
+
+
+def btc_ib(**positions):
+    ib = FakeIB(positions={"BTC": 0.16123456, **positions})
+    ib.crypto = {"BTC"}
+    return ib
+
+
+def test_flatten_sells_the_whole_fractional_btc_position_as_an_ioc_limit(env):
+    ib = btc_ib()
+    checks = flatten_positions(ib, now=OPEN_NOW, **env)
+    assert ok(checks) and ib.held["BTC"] == 0
+    order, contract = ib.placed[0], ib.trades[0].contract
+    assert (order.action, order.orderType, order.tif, order.outsideRth) == ("SELL", "LMT", "IOC", True)
+    assert order.totalQuantity == 0.16123456
+    assert order.lmtPrice == 59_400.0  # 1% under 60,000.1, on the 0.25 tick
+    assert contract.exchange == "PAXOS"
+
+
+def test_flatten_without_a_crypto_price_sends_nothing(env):
+    ib = btc_ib()
+    ib.crypto_close = None
+    checks = flatten_positions(ib, now=OPEN_NOW, **env)
+    assert not ok(checks) and ib.placed == [] and ib.held["BTC"] == 0.16123456
+    assert "no price" in checks[0].detail
+
+
+def test_flatten_never_sends_a_zero_quantity_order(env):
+    ib = FakeIB(positions={"SPY": 0.5})  # a fractional share cannot be sent as a stock market order
+    checks = flatten_positions(ib, now=OPEN_NOW, **env)
+    assert not ok(checks) and ib.placed == []
+    assert "quantity" in checks[0].detail
+
+
+def test_kill_outside_stock_hours_still_sells_crypto(env):
+    ib = btc_ib()
+    assert ok(kill(ib, now=CLOSED_NOW, **env))
+    assert ib.held["BTC"] == 0
+
+
+def test_kill_outside_stock_hours_sells_crypto_and_reports_the_stocks(env):
+    ib = btc_ib(SPY=3)
+    checks = kill(ib, now=CLOSED_NOW, **env)
+    assert ib.held["BTC"] == 0 and ib.held["SPY"] == 3
+    assert [o.orderType for o in ib.placed] == ["LMT"]
+    closed = next(c for c in checks if "market closed" in c.detail)
+    assert not closed.ok and "1 position(s)" in closed.detail
+    assert next(c for c in checks if c.name == "SELL BTC").ok
+    assert checks[-1].detail == "no crypto positions left"  # SPY is still held: never say "no positions left"

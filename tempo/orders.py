@@ -135,6 +135,8 @@ def _check_duplicate(contract, order, journal: Journal, window_s: float) -> None
 
 def dispatch(ib, contract, order, *, reason: str, journal: Journal, limits: Limits, exit_order: bool):
     """Journal the intent, send, journal `sent`. Callers must have run the rules first (see `place`)."""
+    if not order.totalQuantity > 0:
+        raise OrderRefused(f"order quantity {order.totalQuantity} for {contract.symbol} is not positive")
     _check_duplicate(contract, order, journal, limits.duplicate_window_s)
     sendable = copy.copy(order)
     sendable.tif = order.tif or "DAY"

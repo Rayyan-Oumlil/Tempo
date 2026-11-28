@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace as NS
 
-from ib_async import Stock
+from ib_async import Crypto, Stock
 
 SPY = Stock("SPY", "SMART", "USD", conId=756733)
+BTC_CONID = 479624278
 DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
 # Tuesday 2026-11-03 11:00 ET, regular hours
 OPEN_NOW = datetime(2026, 11, 3, 16, 0, tzinfo=timezone.utc)
@@ -60,6 +61,8 @@ class FakeIB:
         self.placed = []
         self.global_cancels = 0
         self.positions_raise = False
+        self.crypto = set()          # symbols in `held` that are Paxos crypto, not stocks
+        self.crypto_close = 60_000.1  # last AGGTRADES close; None means IB returns no bars
         self._ids = iter(range(1000, 2000))
         self.client = NS(getReqId=lambda: next(self._ids), clientId=21)
         self.errorEvent = FakeEvent()
@@ -76,8 +79,21 @@ class FakeIB:
     def positions(self):
         if self.positions_raise:
             raise RuntimeError("positions unavailable")
-        return [NS(contract=Stock(s, "SMART", "USD", conId=756733 if s == "SPY" else 1), position=q, avgCost=self.price)
-                for s, q in self.held.items() if q]
+        return [NS(contract=self._contract(s), position=q, avgCost=self.price) for s, q in self.held.items() if q]
+
+    def _contract(self, symbol):
+        if symbol in self.crypto:  # like IBKR, a position's contract arrives without an exchange
+            return Crypto(symbol, "", "USD", conId=BTC_CONID)
+        return Stock(symbol, "SMART", "USD", conId=756733 if symbol == "SPY" else 1)
+
+    def reqHistoricalData(self, contract, end, duration, bar_size, what, useRTH=False, formatDate=1):
+        # Paxos history answers only AGGTRADES (error 10299 otherwise, see docs/ibkr-gotchas.md)
+        if what != "AGGTRADES" or self.crypto_close is None:
+            return []
+        return [NS(close=self.crypto_close)]
+
+    def reqContractDetails(self, contract):
+        return [NS(minTick=0.25)]
 
     def placeOrder(self, contract, order):
         order.orderId = order.orderId or self.client.getReqId()  # like ib_async: only when the caller gave none

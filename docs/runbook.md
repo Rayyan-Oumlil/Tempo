@@ -20,7 +20,7 @@ VPS via `deploy/crontab`, same ET times). Your only daily job: keep IB Gateway l
 | 06:30 | morning | `tempo.insider` for the last 3 trading days: insider_cluster_v1 and insider_opportunistic_v1 |
 | 09:40 to 13:30, final 15:00 | entries | paper entries if any are due (fails closed if the P&L is unreadable; reruns are safe) |
 | 15:46, 15:50, final 15:55 | exits | paper exits if any are due |
-| 16:35, 18:00 | evening | `tempo.earnings_reaction` (only on the reaction day, after 16:20), `analyst_actions`, `weekly_reversal`, `news_split` (B4, both legs), `ledger_score`, `ledger`, commit and push the ledger |
+| 16:35, 18:00 | evening | `tempo.snapshots shortstock` (borrow file, before any signal), then `tempo.earnings_reaction` (only on the reaction day, after 16:20), `analyst_actions`, `weekly_reversal`, `news_split` (B4, both legs), `ledger_score`, `ledger`, commit and push the ledger |
 | 19:15, 20:30 | late | after FINRA publishes: `snapshots`, `option_snapshot`, `short_volume`, `earnings_reaction_small`, `event_risk` (D5 log), `ledger_score`, `autopsy`, `champion`, commit and push |
 | every 10 min | watchdog | `tempo.watchdog`: a full API round trip (positions, orders, executions), not just the socket; restarts the Gateway container after 3 bad checks |
 | 21:30 | daily report | `tempo.daily_report` emails one line "all good" or "N PROBLEM(S)": watchdog, failed jobs, backup, disk, data collectors, paper fills vs ledger, Gateway login errors |
@@ -67,6 +67,7 @@ Pure functions built but NOT in the order path (need a broker dry run first): `t
 | `paper_run needs IBKR_READONLY=0` | Orders are disabled on purpose. Set the variable and untick Read-Only API. |
 | `not allowed now` | Entries need 09:35 ET or later, exits 15 minutes before the close, regular hours only. |
 | `[FAIL] journal ... unresolved` | A previous order has no recorded outcome. `python -m tempo.reconcile` (add `--accept-missing` for cancelled ones). New entries are blocked until this is clear. |
+| BTC still held after `kill` or `flatten` | Crypto is closed with an IOC limit 1% through the latest price, once, at any hour. If it did not fill or no price came back, the output says so: run `IBKR_READONLY=0 python -m tempo.flatten BTC` again or close it by hand. This path has only been tested against a fake broker, not yet on the paper account. |
 | `mode reduce_only` | Entries are blocked (kill switch or manual). `python -m tempo.state normal "why"` to resume once understood. |
 | SEC `HTTP 403` or `429` | Too many requests or a missing/invalid `SEC_USER_AGENT` in `.env`. The client waits 0.25 s between requests; wait and re-run the same days. The collector retries any failed filing next time. |
 | SEC `HTTP 404` on an index | That day's index does not exist yet (or the day was not a trading day). |

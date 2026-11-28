@@ -1,11 +1,12 @@
 """Free daily data, saved as point-in-time files under data/snapshots/ (the VPS builds a history nobody can sell us).
 
 Usage: python -m tempo.snapshots        (the "late" job runs it on trading days after 19:00 ET; safe to run any number of times)
+       python -m tempo.snapshots shortstock   (only the stock-loan file; the "evening" job runs it BEFORE recording signals)
 
   finra_short_volume/YYYYMMDD.txt.gz   FINRA Reg SHO consolidated daily short volume, one file per trading day (free, no key)
   fred/VIXCLS.csv, fred/VXVCLS.csv     VIX and its 3-month cousin from FRED (the term structure), rewritten each run
   sec_ftd/cnsfailsYYYYMM{a,b}.zip      SEC fails-to-deliver, twice a month, published about two weeks late
-  ibkr_shortstock/YYYYMMDD.txt.gz      IBKR's public stock-loan file (borrow fee, rebate, shares available) as of the evening
+  ibkr_shortstock/YYYYMMDD.txt.gz      IBKR's public stock-loan file (borrow fee, rebate, shares available), first copy of the day
 
 Every fetch is validated before it is kept; a source that is not published yet is reported, a malformed one fails loudly.
 """
@@ -285,12 +286,26 @@ def collect_ftd(today: date, fetch: Fetch, snap: Path = SNAP) -> dict[str, list[
     return result
 
 
-def main() -> int:  # pragma: no cover - entry point
+def main(argv: list[str]) -> int:
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    from tempo.edgar import EdgarError, fetch_bytes
     today = datetime.now(ZoneInfo("America/New_York")).date()
+    if argv == ["shortstock"]:
+        try:
+            print(f"ibkr short-stock file: {collect_shortstock(today)}")
+        except SnapshotError as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if argv:
+        raise SystemExit("usage: python -m tempo.snapshots [shortstock]")
+    return _collect_all(today)
+
+
+def _collect_all(today: date) -> int:  # pragma: no cover - needs the network
+    from tempo.edgar import EdgarError, fetch_bytes
+
     problems = []
     finra = collect_finra(today)
     print(f"finra short volume: {len(finra['saved'])} saved, {len(finra['have'])} already had, not yet published: {finra['not_published']}")
@@ -321,7 +336,7 @@ def main() -> int:  # pragma: no cover - entry point
 if __name__ == "__main__":  # pragma: no cover
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     try:
-        raise SystemExit(main())
+        raise SystemExit(main(sys.argv[1:]))
     except Exception as err:  # noqa: BLE001 - fail loudly with a clear line, non-zero exit
         print(f"[FAIL] {type(err).__name__}: {err}", file=sys.stderr)
         raise SystemExit(1)

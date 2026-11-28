@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from tempo.daybars import day_bars, liquid, load_universe
 from tempo.hours import is_trading_day
 from tempo.ledger import Ledger, SignalRefused
-from tempo.snapshots import load_short_volume, trading_days_back
+from tempo.snapshots import Borrow, borrow_features, load_short_volume, load_shortstock, trading_days_back
 
 SOURCE = "short_volume_v1"
 UNIVERSE = "evidence/universe_sp500_20261111.txt"
@@ -82,13 +82,14 @@ def candidates(z: Mapping[str, float], per_side: int = CANDIDATES_PER_SIDE) -> t
     return longs, shorts
 
 
-def record_signals(picks: list[tuple[str, int]], info: Mapping[str, dict], day: date, ledger: Ledger, source: str = SOURCE) -> list[dict]:
+def record_signals(picks: list[tuple[str, int]], info: Mapping[str, dict], day: date, ledger: Ledger, source: str = SOURCE,
+                   borrow: dict[str, Borrow] | None = None) -> list[dict]:
     recorded = []
     for symbol, direction in picks:
         try:
             recorded.append(ledger.record_signal(
                 source=source, symbol=symbol, direction=direction, event_id=day.strftime("%Y%m%d"), price=info[symbol]["close"],
-                features={"round_trip_cost": ROUND_TRIP_COST, "z": round(info[symbol]["z"], 3)}))
+                features={"round_trip_cost": ROUND_TRIP_COST, "z": round(info[symbol]["z"], 3), **borrow_features(symbol, borrow)}))
         except SignalRefused:
             continue
     return recorded
@@ -129,7 +130,7 @@ def run(now: datetime, ib, ledger: Ledger, variant: Variant = VARIANTS[SOURCE], 
         return kept
 
     picks = [(s, 1) for s in take(longs)] + [(s, -1) for s in take(shorts)]
-    recorded = record_signals(picks, info, day, ledger, variant.source)
+    recorded = record_signals(picks, info, day, ledger, variant.source, load_shortstock(day))
     say(f"{variant.source} {day}: {counts}; new signals recorded: {len(recorded)}")
     for r in recorded:
         say(f"  {r['symbol']:<6} {'LONG ' if r['direction'] == 1 else 'SHORT'} z {r['features']['z']:+.2f}")

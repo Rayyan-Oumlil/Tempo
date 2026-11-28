@@ -39,7 +39,7 @@ Observed on the paper account `DUR239224` (IB Gateway port 4002, ib_async 2.1.0)
 | Test | Result |
 |---|---|
 | **Always set `tif` explicitly** | Without it, every order gets the 10349 notice. ib_async turns that notice into a transient `Cancelled` status (log line "Canceled order"), so `trade.isDone()` can be `True` on an order that then fills. This also made my first latency numbers meaningless (about 50 ms was the false cancel, not the fill). All Tempo tools set `tif="DAY"` |
-| Shorting | `SELL` with no shares fills and gives position -1; a `BUY` covers it. Paper allows it. `tempo.flatten` only closes longs |
+| Shorting | `SELL` with no shares fills and gives position -1; a `BUY` covers it. Paper allows it. `tempo.flatten` buys shorts back |
 | Order types accepted when far from market | `STP`, `STP LMT`, `TRAIL` (percent and amount), `LMT` GTC, `outsideRth`, Adaptive algo, `REL`, hidden. `LOC` came back `Cancelled` |
 | Bad price (off tick, or negative) | 110, status `Cancelled`. Tick for SPY is 0.01, for TSX stocks 0.005 |
 | Quantity 0 | 321, `ValidationError` (never reaches the exchange) |
