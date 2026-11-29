@@ -13,3 +13,4 @@ goldens/data/
 logs/
 deploy/gateway.env
 backups/
+.playwright-mcp/

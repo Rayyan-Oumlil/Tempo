@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -175,8 +176,12 @@ def test_a_sell_retries_below_the_latest_price():
     assert (sent[1][0].action, sent[1][0].lmtPrice) == ("SELL", 49_750.0)
 
 
+def logged(**over):
+    return asdict(sig(**over))  # the real fields, so a made-up key cannot pass here and crash on the server
+
+
 def line(**over):
-    base = {"ts": "2026-11-24T01:20:00+00:00", "live": True, "signal": {"close": 60_000.0, "on": True},
+    base = {"ts": "2026-11-24T01:20:00+00:00", "live": True, "signal": logged(),
             "plan": {"action": "HOLD", "qty": 0.0, "target_qty": 0.1, "held_qty": 0.1}, "sent": False}
     return {**base, **over}
 
@@ -193,7 +198,7 @@ def test_a_fresh_healthy_run_has_no_problem_and_states_the_position():
 
 def test_after_a_filled_order_the_status_shows_the_new_position():
     _, status = health(line(plan={"action": "SELL", "qty": 0.1, "target_qty": 0.0, "held_qty": 0.1}, sent=True, filled_qty=0.1,
-                            unfilled_qty=0.0, signal={"close": 1.0, "on": False}))
+                            unfilled_qty=0.0, signal=logged(weight=0.0)))
     assert status == "X4 (live): signal off, held 0.0 BTC, target 0.0 BTC"
 
 
@@ -224,7 +229,7 @@ STALE = {"ts": "2026-11-24T01:25:00+00:00", "error": "RuntimeError('price data i
 
 
 def evaluated(as_of, **over):
-    return line(ts="2026-11-23T03:20:00+00:00", signal={"close": 60_000.0, "on": True, "as_of": as_of}, **over)
+    return line(ts="2026-11-23T03:20:00+00:00", signal=logged(as_of=as_of), **over)
 
 
 def test_waiting_for_tonights_price_is_not_a_problem_when_yesterday_was_evaluated():

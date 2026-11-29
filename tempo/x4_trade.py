@@ -186,7 +186,7 @@ def health(log_text: str | None, now: datetime) -> tuple[tuple[str, ...], str]:
         problems.append(f"X4 order incomplete: {last['unfilled_qty']} BTC not filled ({last.get('stopped', 'no reason logged')})")
     sign = 1 if plan["action"] == "BUY" else -1
     held = round(plan["held_qty"] + sign * last.get("filled_qty", 0.0), QTY_DECIMALS)
-    status = (f"X4 ({'live' if last['live'] else 'dry run'}): signal {'on' if last['signal']['on'] else 'off'}, "
+    status = (f"X4 ({'live' if last['live'] else 'dry run'}): signal {'on' if last['signal']['signal_on'] else 'off'}, "
               f"held {held} BTC, target {plan['target_qty']} BTC{waiting}")
     return tuple(problems), status
 
