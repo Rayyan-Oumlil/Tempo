@@ -10,7 +10,9 @@ Safety, in order:
   * stale or missing price data stops the job (no silent fallback).
 Execution rules that are NOT part of the frozen X4 backtest (and so are stated here): a marketable limit order 0.5% through
 the last close with tif IOC, trades smaller than max(2% of the sleeve, 10 USD) are skipped, and the order is sent right
-after the daily close instead of one day later.
+after the daily close instead of one day later. What an IOC order did not fill is sent again, 0.5% through the latest
+1-minute price, at most MAX_ATTEMPTS orders in total, and only after the broker says the previous one is finished and
+was not rejected. A run that leaves more than the floor unfilled exits non-zero.
 """
 
 from __future__ import annotations
@@ -29,6 +31,9 @@ CLIENT_ID_OFFSET = 40  # never share a client id with the other Tempo jobs
 LIMIT_THROUGH = 0.005
 MIN_TRADE_FRAC, MIN_TRADE_USD = 0.02, 10.0
 QTY_DECIMALS = 8
+MAX_ATTEMPTS = 3
+FINISHED = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})
+STALE_AFTER_H = 12.0  # read by the daily report about an hour after the run; yesterday's run must not pass as today's
 LOG_FILE = Path(__file__).resolve().parent.parent / "logs" / "x4.jsonl"
 
 
@@ -46,7 +51,7 @@ def plan_trade(sig: X4Signal, held_qty: float, sleeve_usd: float) -> Plan:
         raise ValueError("sleeve must be positive")
     target = round(sig.target_weight * sleeve_usd / sig.close, QTY_DECIMALS)
     diff = round(target - held_qty, QTY_DECIMALS)
-    floor = max(MIN_TRADE_FRAC * sleeve_usd, MIN_TRADE_USD)
+    floor = floor_usd(sleeve_usd)
     if target == 0 and held_qty > 0:
         if held_qty * sig.close >= MIN_TRADE_USD:
             return Plan("SELL", round(held_qty, QTY_DECIMALS), target, held_qty, "signal off: exit")
@@ -89,13 +94,89 @@ def log_line(record: dict, path: Path = LOG_FILE) -> None:
         fh.write(json.dumps(record, default=str) + "\n")
 
 
-def run_once(ib, contract, sig: X4Signal, sleeve_usd: float, live: bool, sender, now: datetime, tick: float = 0.25) -> dict:  # type: ignore[no-untyped-def]
+def floor_usd(sleeve_usd: float) -> float:
+    return max(MIN_TRADE_FRAC * sleeve_usd, MIN_TRADE_USD)
+
+
+def _fill(ib, contract, plan: Plan, close: float, tick: float, floor_qty: float, sender, settle, quote) -> dict:  # type: ignore[no-untyped-def]
+    """Send the plan's order, then send again what did not fill. Returns the fields to add to the run's record."""
+    attempts: list[dict] = []
+    remaining, price, stopped, order_id = plan.qty, close, "", None
+    while True:
+        order = build_order(replace(plan, qty=remaining), price, tick)
+        try:
+            trade = sender(ib, contract, order, reason="x4 daily", close=price)
+        except Exception as exc:  # noqa: BLE001 - a refused retry must not lose the record of what already traded
+            if not attempts:
+                raise
+            stopped = f"retry not sent: {exc}"
+            break
+        order_id = order_id if attempts else getattr(getattr(trade, "order", None), "orderId", None)
+        outcome = settle(trade) if settle else None
+        attempts.append({"limit": order.lmtPrice, "ref_price": price, "qty": remaining, "outcome": outcome})
+        if outcome is None:
+            stopped = "outcome not checked"
+            break
+        remaining = round(remaining - float(outcome.get("filled") or 0.0), QTY_DECIMALS)
+        if remaining < floor_qty:
+            break
+        if outcome.get("status") not in FINISHED:
+            stopped = f"order still working ({outcome.get('status')}): not sending another on top of it"
+        elif outcome.get("reason_kind") or outcome.get("status") == "Inactive":
+            stopped = f"order rejected: {outcome.get('reason_text') or outcome.get('status')}"
+        elif len(attempts) >= MAX_ATTEMPTS:
+            stopped = f"not filled after {MAX_ATTEMPTS} orders"
+        else:
+            latest = quote() if quote else None
+            if latest and latest > 0:
+                price = latest
+                continue
+            stopped = "no latest price: not retrying on a guess"
+        break
+    unfilled = remaining if remaining >= floor_qty else 0.0
+    return {"sent": True, "order_id": order_id, "attempts": attempts, "filled_qty": round(plan.qty - remaining, QTY_DECIMALS),
+            "unfilled_qty": unfilled, **({"stopped": stopped} if stopped else {})}
+
+
+def exit_code(record: dict) -> int:
+    return 1 if record.get("unfilled_qty") else 0
+
+
+def health(log_text: str | None, now: datetime) -> tuple[tuple[str, ...], str]:
+    """(problems, one status line) from the text of logs/x4.jsonl. The position is what the broker held when X4 last
+    ran, plus what that run filled."""
+    lines = [ln for ln in (log_text or "").splitlines() if ln.strip()]
+    if not lines:
+        return ("X4 has never logged a run (logs/x4.jsonl)",), ""
+    try:
+        last = json.loads(lines[-1])
+        age_h = (now - datetime.fromisoformat(last["ts"])).total_seconds() / 3600
+    except (ValueError, KeyError, TypeError):
+        return ("X4: the last line of logs/x4.jsonl is unreadable",), ""
+    if "error" in last:
+        return (f"X4 last run failed: {last['error'][:160]}",), ""
+    problems: list[str] = []
+    if age_h > STALE_AFTER_H:
+        problems.append(f"X4 has not run for {age_h:.0f} h")
+    if "plan" not in last:
+        return tuple(problems), "X4: signal only (no sleeve configured)"
+    plan = last["plan"]
+    if last.get("unfilled_qty"):
+        problems.append(f"X4 order incomplete: {last['unfilled_qty']} BTC not filled ({last.get('stopped', 'no reason logged')})")
+    sign = 1 if plan["action"] == "BUY" else -1
+    held = round(plan["held_qty"] + sign * last.get("filled_qty", 0.0), QTY_DECIMALS)
+    status = (f"X4 ({'live' if last['live'] else 'dry run'}): signal {'on' if last['signal']['on'] else 'off'}, "
+              f"held {held} BTC, target {plan['target_qty']} BTC")
+    return tuple(problems), status
+
+
+def run_once(ib, contract, sig: X4Signal, sleeve_usd: float, live: bool, sender, now: datetime, tick: float = 0.25,  # type: ignore[no-untyped-def]
+             *, settle=None, quote=None) -> dict:
     held = sum(p.position for p in ib.positions() if p.contract.conId == contract.conId)
     plan = plan_trade(sig, held, sleeve_usd)
     record: dict = {"ts": now.isoformat(), "live": live, "signal": asdict(sig), "plan": asdict(plan), "sleeve_usd": sleeve_usd, "sent": False}
     if plan.action != "HOLD" and live:
-        trade = sender(ib, contract, build_order(plan, sig.close, tick), reason="x4 daily", close=sig.close)
-        record.update(sent=True, order_id=getattr(getattr(trade, "order", None), "orderId", None))
+        record.update(_fill(ib, contract, plan, sig.close, tick, floor_usd(sleeve_usd) / sig.close, sender, settle, quote))
     return record
 
 
@@ -130,18 +211,27 @@ def main() -> int:  # pragma: no cover - needs the Gateway
         def sender(ib_, contract_, order, *, reason, close):  # type: ignore[no-untyped-def]
             return place(ib_, contract_, order, reason=reason, journal=journal, limits=limits, equity_usd=equity_usd(ib_), ref_price=close, now=now)
 
-        record = run_once(ib, contract, sig, sleeve, live, sender, now, tick)
+        def settle(trade):  # type: ignore[no-untyped-def]
+            ib.sleep(limits.duplicate_window_s + 1)  # an IOC is done by then, and a retry is not taken for a duplicate
+            outcome = record_outcome(journal, trade)
+            print(f"outcome: {outcome}")
+            return outcome
+
+        record = run_once(ib, contract, sig, sleeve, live, sender, now, tick, settle=settle,
+                          quote=lambda: latest_price(ib, contract))
         print(f"{'LIVE' if live else 'DRY RUN'}: {record['plan']['action']} {record['plan']['qty']} BTC ({record['plan']['note']})")
-        if record["sent"]:
-            ib.sleep(5)
-            for t in ib.trades():
-                if t.order.orderId == record["order_id"]:
-                    record["outcome"] = record_outcome(journal, t)
-                    print(f"outcome: {record['outcome']}")
         log_line(record)
     finally:
         ib.disconnect()
-    return 0
+    if exit_code(record):
+        print(f"[FAIL] {record['unfilled_qty']} BTC not filled: {record.get('stopped', '')}", file=sys.stderr)
+    return exit_code(record)
+
+
+def latest_price(ib, contract) -> float | None:  # type: ignore[no-untyped-def]
+    """Close of the latest 1-minute Paxos bar, or None."""
+    bars = ib.reqHistoricalData(contract, "", "1 D", "1 min", "AGGTRADES", useRTH=False, formatDate=1)
+    return bars[-1].close if bars and bars[-1].close > 0 else None
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -24,7 +24,9 @@ VPS via `deploy/crontab`, same ET times). Your only daily job: keep IB Gateway l
 | 16:35, 18:00 | evening | `tempo.snapshots shortstock` (borrow file, before any signal), then `tempo.earnings_reaction` (only on the reaction day, after 16:20), `analyst_actions`, `weekly_reversal`, `news_split` (B4, both legs), `ledger_score`, `ledger`, commit and push the ledger |
 | 19:15, 20:30 | late | after FINRA publishes: `snapshots`, `option_snapshot`, `short_volume`, `earnings_reaction_small`, `event_risk` (D5 log), `ledger_score`, `autopsy`, `champion`, commit and push |
 | every 10 min | watchdog | `tempo.watchdog`: a full API round trip (positions, orders, executions), not just the socket; restarts the Gateway container after 3 bad checks |
-| 21:30 | daily report | `tempo.daily_report` emails one line "all good" or "N PROBLEM(S)": watchdog, failed jobs, backup, disk, data collectors, paper fills vs ledger, Gateway login errors |
+| 20:20 (every day) | X4 | `tempo.x4_trade`: the BTC signal after the daily close; a dry run unless `X4_LIVE=1`; retries what did not fill, up to 3 orders |
+| 20:45 (every day) | reconcile | `tempo.reconcile` (read-only): unconfirmed orders, new fills, journal stock positions against the broker's |
+| 21:30 | daily report | `tempo.daily_report` emails one line "all good" or "N PROBLEM(S)": watchdog, failed jobs, backup, disk, data collectors, paper fills vs ledger, Gateway login errors, the last X4 run and the last reconcile |
 
 Ledger-only sources (not paper-traded): insider_opportunistic_v1, earnings_reaction_v1, claude_earnings_v1. The routine
 index for insider_opportunistic_v1 is `data/insider_routine.json`; rebuild it each January with
@@ -67,8 +69,11 @@ Pure functions built but NOT in the order path (need a broker dry run first): `t
 | Socket connects but positions/orders requests time out | The Gateway is stuck on a login error dialog (seen 2026-11-13: "Unrecognized Username or Password" at the 00:15 re-login, no credential change). `sudo docker restart tempo-ib-gateway-1`, wait 2 minutes, check `docker logs`. The watchdog now detects this and restarts after 3 checks; the daily email names the error. A 15:00 catch-up entry is tagged `late` in the slippage report. Cause found 2026-11-16: IBC's 23:59 autorestart resumes a stored session token and the 2nd resume in a row after one full login is refused (11-13 and 11-14); `deploy/crontab` now restarts the container at 00:55 every night (full login, `logs/gateway_restart.log`). |
 | `paper_run needs IBKR_READONLY=0` | Orders are disabled on purpose. Set the variable and untick Read-Only API. |
 | `not allowed now` | Entries need 09:35 ET or later, exits 15 minutes before the close, regular hours only. |
-| `[FAIL] journal ... unresolved` | A previous order has no recorded outcome. `python -m tempo.reconcile` (add `--accept-missing` for cancelled ones). New entries are blocked until this is clear. |
+| `[FAIL] journal ... unresolved` | A previous order has no recorded outcome. `python -m tempo.reconcile` (add `--accept-missing` for cancelled ones). New entries on that symbol are blocked until this is clear. |
 | BTC still held after `kill` or `flatten` | Crypto is closed with an IOC limit 1% through the latest price, once, at any hour. If it did not fill or no price came back, the output says so: run `IBKR_READONLY=0 python -m tempo.flatten BTC` again or close it by hand. This path has only been tested against a fake broker, not yet on the paper account. |
+| `exceeds position cap`, `gross exposure would be`, `entries already sent today` | A total limit in `rules.json` stopped a new entry. Exits still work. Change the number only on purpose. |
+| `gross exposure in USD is unknown` | The account holds something not in USD, so Tempo cannot add the book up and refuses new entries. Close that position or extend the check. |
+| `reconcile positions:` in the daily report | The journal and the broker disagree on a stock quantity. Nothing is changed automatically: read `logs/reconcile.log` and check the account. |
 | `mode reduce_only` | Entries are blocked (kill switch or manual). `python -m tempo.state normal "why"` to resume once understood. |
 | SEC `HTTP 403` or `429` | Too many requests or a missing/invalid `SEC_USER_AGENT` in `.env`. The client waits 0.25 s between requests; wait and re-run the same days. The collector retries any failed filing next time. |
 | SEC `HTTP 404` on an index | That day's index does not exist yet (or the day was not a trading day). |

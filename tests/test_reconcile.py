@@ -1,12 +1,13 @@
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
 from fakes import SPY, FakeIB
 from ib_async import LimitOrder
 
-from tempo.health import run_health
+from tempo.health import Check, run_health
 from tempo.journal import Journal
-from tempo.reconcile import reconcile
+from tempo.reconcile import check_positions, health, reconcile, save_result
 from tempo.state import set_mode
 from test_health import fake_ib
 
@@ -107,3 +108,61 @@ def test_executions_for_orders_not_in_the_journal_are_ignored(journal):
     ib.reqExecutions = lambda: [execution("someone-elses-order", "e1")]
     reconcile(ib, journal)
     assert [r for r in journal.records() if r["kind"] == "fill"] == []
+
+
+# --- journal positions against the broker's --------------------------------------------------------------------
+
+def entered(**rows):
+    """A paper state: signal id -> (symbol, direction, qty, status)."""
+    return {sid: {"symbol": s, "direction": d, "qty": q, "status": st} for sid, (s, d, q, st) in rows.items()}
+
+
+def test_matching_positions_pass_and_opposite_signals_net_out():
+    state = entered(a=("SPY", 1, 5, "entered"), b=("NVDA", 1, 5, "entered"), c=("NVDA", -1, 5, "entered"), d=("XOM", 1, 9, "exited"))
+    check = check_positions(FakeIB(positions={"SPY": 5}), state)
+    assert check.ok and "1 symbol" in check.detail
+
+
+def test_each_kind_of_mismatch_is_named():
+    state = entered(a=("SPY", 1, 5, "entered"), b=("AAPL", -1, 3, "entered"))
+    check = check_positions(FakeIB(positions={"SPY": 4, "TSLA": 2}), state)
+    assert not check.ok
+    assert "AAPL journal -3 broker 0" in check.detail and "SPY journal 5 broker 4" in check.detail
+    assert "TSLA journal 0 broker 2" in check.detail
+
+
+def test_crypto_is_not_part_of_the_stock_comparison():
+    ib = FakeIB(positions={"BTC": 0.1})
+    ib.crypto = {"BTC"}
+    assert check_positions(ib, {}).ok
+
+
+def test_unreadable_positions_fail():
+    ib = FakeIB()
+    ib.positions_raise = True
+    assert not check_positions(ib, {}).ok
+
+
+NOW = datetime(2026, 11, 24, 21, 30, tzinfo=timezone.utc)
+
+
+def saved(checks, tmp_path, now=NOW):
+    path = tmp_path / "reconcile.json"
+    save_result(path, checks, now - timedelta(minutes=45))
+    return health(path.read_text(encoding="utf-8"), now)
+
+
+def test_a_clean_run_has_no_problem(tmp_path):
+    assert saved([Check("journal", True, "no unresolved orders")], tmp_path) == ()
+
+
+def test_failed_checks_reach_the_daily_report(tmp_path):
+    assert saved([Check("positions", False, "SPY journal 5 broker 4")], tmp_path) == ("reconcile positions: SPY journal 5 broker 4",)
+
+
+def test_a_missing_stale_or_damaged_result_is_a_problem(tmp_path):
+    assert "never" in health(None, NOW)[0]
+    assert "unreadable" in health("{x", NOW)[0]
+    path = tmp_path / "old.json"
+    save_result(path, [], NOW - timedelta(hours=48))
+    assert "not run for 48 h" in health(path.read_text(encoding="utf-8"), NOW)[0]

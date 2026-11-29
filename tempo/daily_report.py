@@ -1,10 +1,12 @@
 """One email every evening: "all good" or the list of what is not. Silence from this email is itself the alarm.
 
-Usage: python -m tempo.daily_report        (cron, 18:45 ET every day)
+Usage: python -m tempo.daily_report        (cron, 21:30 ET every day)
 
 Checks (pure function `build`, fed with plain data so it is testable): Gateway heartbeat age, today's scheduled jobs,
-evening job finished and pushed (trading days), newest backup age, disk space, and the freshness of every data
-collector listed in COLLECTORS. Never trades, never writes anything but the email.
+evening job finished and pushed (trading days), newest backup age, disk space, the last X4 run (fresh, no error,
+nothing left unfilled), the last
+reconcile (fresh, journal and broker agree) and the freshness of every data collector listed in COLLECTORS. Never trades,
+never writes anything but the email.
 """
 from __future__ import annotations
 
@@ -40,6 +42,9 @@ class Facts:
     slippage_text: str = ""
     slippage_alarms: tuple[str, ...] = ()
     gateway_login: tuple[str, ...] = ()
+    x4_problems: tuple[str, ...] = ()
+    x4_status: str = ""
+    reconcile_problems: tuple[str, ...] = ()
 
 
 def build(f: Facts) -> tuple[str, str]:
@@ -65,11 +70,15 @@ def build(f: Facts) -> tuple[str, str]:
             problems.append(f"collector {name}: newest snapshot is {'missing' if age is None else f'{age:.0f} days old'}")
     problems += [f"paper fills vs ledger: {a}" for a in f.slippage_alarms]
     problems += list(f.gateway_login)
+    problems += list(f.x4_problems)
+    problems += list(f.reconcile_problems)
     lines = [f"Tempo daily report, {f.now:%Y-%m-%d %H:%M} ET", ""]
     lines += [f"PROBLEM: {p}" for p in problems] or ["Everything checked is fine."]
     lines += ["", "Ledger signals: " + ", ".join(f"{k} {v}" for k, v in sorted(f.ledger_counts.items()))]
     if f.slippage_text:
         lines += ["", "Paper fills vs ledger prices:", f.slippage_text]
+    if f.x4_status:
+        lines += ["", f.x4_status]
     lines.append(f"Backup age: {'none' if f.backup_age_h is None else f'{f.backup_age_h:.0f} h'}; disk free {f.disk_free_share:.0%}")
     subject = f"Tempo daily: {len(problems)} PROBLEM(S)" if problems else "Tempo daily: all good"
     return subject, "\n".join(lines)
@@ -110,9 +119,22 @@ def gather(now: datetime, root: Path = ROOT) -> Facts:  # pragma: no cover - rea
         slip_text, slip_alarms = report()
     except Exception as exc:  # noqa: BLE001 - a broken report must be visible in the email, not silent
         slip_text, slip_alarms = "", (f"the slippage report itself failed: {exc!r}",)
+    try:
+        from tempo.x4_trade import health
+        x4_log = root / "logs" / "x4.jsonl"
+        x4_problems, x4_status = health(x4_log.read_text(encoding="utf-8", errors="replace") if x4_log.exists() else None, now)
+    except Exception as exc:  # noqa: BLE001 - same: a broken check must be visible
+        x4_problems, x4_status = (f"the X4 check itself failed: {exc!r}",), ""
+    try:
+        from tempo.reconcile import health as reconcile_health
+        result = root / "logs" / "reconcile.json"
+        reconciled = reconcile_health(result.read_text(encoding="utf-8", errors="replace") if result.exists() else None, now)
+    except Exception as exc:  # noqa: BLE001
+        reconciled = (f"the reconcile check itself failed: {exc!r}",)
     return Facts(now, is_trading_day(now.date()), age, ok, lines,
                  None if newest is None else (now.timestamp() - newest.stat().st_mtime) / 3600,
-                 usage.free / usage.total, {n: _age_days(root / "data" / "snapshots" / n, now) for n, _, _ in COLLECTORS}, counts, slip_text, tuple(slip_alarms), tuple(gateway_log.report()))
+                 usage.free / usage.total, {n: _age_days(root / "data" / "snapshots" / n, now) for n, _, _ in COLLECTORS}, counts, slip_text, tuple(slip_alarms), tuple(gateway_log.report()),
+                 x4_problems, x4_status, reconciled)
 
 
 def main() -> int:  # pragma: no cover - entry point

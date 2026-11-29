@@ -138,7 +138,7 @@ def dry_sender(ib, contract, order, *, reason, journal, limits, equity_usd, ref_
     assert_paper(accounts[0] if accounts else "none")
     exit_order = is_exit(ib, contract, order)
     if not exit_order:
-        _check_entry(ib, order, journal=journal, state_path=state_path, limits=limits, equity_usd=equity_usd,
+        _check_entry(ib, contract, order, journal=journal, state_path=state_path, limits=limits, equity_usd=equity_usd,
                      ref_price=ref_price, now=now)
     probe = copy.copy(order)
     probe.tif = "DAY"  # whatIfOrder returns nothing without an explicit tif (docs/ibkr-gotchas.md)

@@ -35,8 +35,12 @@ def test_order_that_would_fill_is_reported_as_failure(env):
 def test_order_is_cancelled_even_if_a_step_raises(env):
     ib = FakeIB(fill=False)
 
+    open_trades = ib.openTrades
+
     def boom():
-        raise RuntimeError("boom")
+        if ib.placed:  # the order door reads open orders before sending; fail only once the order is out
+            raise RuntimeError("boom")
+        return open_trades()
 
     ib.openTrades = boom
     with pytest.raises(RuntimeError):

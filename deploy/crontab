@@ -20,6 +20,10 @@
 0 18 * * 1-5 cd /opt/tempo && .venv/bin/python -m tempo.sched evening
 15 19 * * 1-5 cd /opt/tempo && .venv/bin/python -m tempo.sched late
 30 20 * * 1-5 cd /opt/tempo && .venv/bin/python -m tempo.sched late
+# X4 BTC trader, every day, after the 00:00 UTC daily close. Dry run unless X4_LIVE=1 is in .env.
+20 20 * * * cd /opt/tempo && .venv/bin/python -m tempo.x4_trade >> logs/x4.log 2>&1
+# Reconcile every day (read-only): unconfirmed orders, new fills, journal positions against the broker's.
+45 20 * * * cd /opt/tempo && .venv/bin/python -m tempo.reconcile >> logs/reconcile.log 2>&1
 # Gateway watchdog: every 10 minutes, all week (the nightly IBC restart window is ignored by the code).
 */10 * * * * cd /opt/tempo && .venv/bin/python -m tempo.watchdog >> logs/watchdog.log 2>&1
 # Gateway full login every night at 00:55, after IBKR's reset (about 23:45-00:45): IBC's 23:59 autorestart resumes a stored token, and the

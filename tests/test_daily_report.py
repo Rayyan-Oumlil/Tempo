@@ -54,3 +54,13 @@ def test_slippage_alarms_and_table_reach_the_email():
 def test_gateway_login_trouble_is_a_problem_in_the_email():
     subject, body = dr.build(dr.Facts(**GOOD, gateway_login=("Gateway login: 'Unrecognized Username or Password' x3 (first a, last b)",)))
     assert "1 PROBLEM" in subject and "PROBLEM: Gateway login: 'Unrecognized Username or Password'" in body
+
+
+def test_x4_problems_and_status_reach_the_email():
+    subject, body = dr.build(dr.Facts(**GOOD, x4_problems=("X4 has not run for 48 h",), x4_status="X4 (live): signal off"))
+    assert "1 PROBLEM" in subject and "PROBLEM: X4 has not run for 48 h" in body and "X4 (live): signal off" in body
+
+
+def test_reconcile_problems_reach_the_email():
+    subject, body = dr.build(dr.Facts(**GOOD, reconcile_problems=("reconcile positions: SPY journal 5 broker 4",)))
+    assert "1 PROBLEM" in subject and "PROBLEM: reconcile positions: SPY" in body

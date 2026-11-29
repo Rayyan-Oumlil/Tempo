@@ -5,9 +5,12 @@ Rules (a script cannot skip them, because they live here):
   * tif is always explicit and every order gets a unique orderRef (so reconcile can find it later)
   * an identical order inside a short window is refused
   * the intent is journaled BEFORE the order is sent
-  * ENTRIES (orders that add exposure) additionally need: mode `normal`, no stale unresolved intents, regular
-    hours (unless outsideRth), a known equity and price, and a size under the position cap. If an input is
-    missing the entry is refused (fail closed).
+  * ENTRIES (orders that add exposure) additionally need: mode `normal`, no stale unresolved intent on the same
+    symbol (an intent with no symbol blocks all), regular
+    hours (unless outsideRth), a known equity and price, a size under the position cap, and room under three total
+    limits: the resulting position in this symbol (held + resting same-side orders + this one) under the position cap, all positions together under
+    the gross cap, and the number of entry orders already sent today. Other symbols count at their average cost and
+    their resting orders are not counted. If an input is missing the entry is refused (fail closed).
   * EXITS (orders that reduce a live position) are never refused by those limits. "Exit" is decided from the
     live broker position, never from the caller's say-so; if positions cannot be read, it counts as an entry.
 """
@@ -19,12 +22,15 @@ import weakref
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from tempo.account import daily_loss_pct
 from tempo.hours import CALENDAR_THROUGH, calendar_covers, is_regular_hours
 from tempo.ibkr import assert_paper
 from tempo.journal import STALE_INTENT_SECONDS, Journal
 from tempo.state import STATE_FILE, get_mode
+
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 class OrderRefused(RuntimeError):
@@ -37,7 +43,9 @@ class Limits:
     duplicate_window_s: float = 5.0
     max_daily_loss_pct: float | None = None  # None switches the check off (offline tests only; rules.json always sets it)
     price_band_pct: float = 10.0  # a limit that could fill this far on the wrong side of the reference price is refused
-    stale_intent_s: float = STALE_INTENT_SECONDS  # an unresolved intent older than this blocks entries until reconciled
+    stale_intent_s: float = STALE_INTENT_SECONDS  # an unresolved intent older than this blocks its symbol until reconciled
+    max_gross_pct: float | None = None  # all positions together, as % of equity; None as for max_daily_loss_pct
+    max_entries_per_day: int | None = None  # entry orders per New York day; None as for max_daily_loss_pct
 
 
 def is_exit(ib, contract, order) -> bool:
@@ -90,12 +98,14 @@ def _fingerprint(contract, order) -> tuple:
             _price(order.lmtPrice) or 0, _price(order.auxPrice) or 0)
 
 
-def _check_entry(ib, order, *, journal: Journal, state_path: Path, limits: Limits, equity_usd, ref_price, now) -> None:
+def _check_entry(ib, contract, order, *, journal: Journal, state_path: Path, limits: Limits, equity_usd, ref_price, now) -> None:
     if get_mode(state_path) != "normal":
         raise OrderRefused("mode is reduce_only: new entries are blocked (python -m tempo.state normal to resume)")
-    stale = [r for r in journal.unresolved() if journal.now() - r["ts"] > limits.stale_intent_s]
+    stale = [r for r in journal.unresolved() if journal.now() - r["ts"] > limits.stale_intent_s
+             and r.get("symbol") in (None, contract.symbol)]
     if stale:
-        raise OrderRefused(f"{len(stale)} unresolved order(s) in the journal: run python -m tempo.reconcile first")
+        raise OrderRefused(f"{len(stale)} unresolved order(s) on {contract.symbol} in the journal: "
+                           "run python -m tempo.reconcile first")
     if not order.outsideRth:
         if not calendar_covers(now):
             raise OrderRefused(f"market calendar only covers through {CALENDAR_THROUGH}: update tempo/hours.py")
@@ -116,6 +126,11 @@ def _check_entry(ib, order, *, journal: Journal, state_path: Path, limits: Limit
     cap = equity_usd * limits.max_position_pct / 100
     if order.totalQuantity * worst_price > cap:
         raise OrderRefused(f"entry {order.totalQuantity * worst_price:,.0f} exceeds position cap {cap:,.0f} USD")
+    if limits.max_entries_per_day is not None:
+        sent = _entries_today(journal)
+        if sent >= limits.max_entries_per_day:
+            raise OrderRefused(f"{sent} entries already sent today (limit {limits.max_entries_per_day})")
+    _check_exposure(ib, contract, order, limits=limits, equity_usd=equity_usd, price=worst_price)
     if limits.max_daily_loss_pct is not None:  # last, because it asks the broker
         try:
             loss = daily_loss_pct(ib)
@@ -124,6 +139,37 @@ def _check_entry(ib, order, *, journal: Journal, state_path: Path, limits: Limit
         if loss >= limits.max_daily_loss_pct:
             raise OrderRefused(f"daily loss limit hit: down {loss:.2f}% today (limit {limits.max_daily_loss_pct:.1f}%); "
                                "exits are still allowed")
+
+
+def _entries_today(journal: Journal) -> int:
+    today = datetime.fromtimestamp(journal.now(), NEW_YORK).date()
+    return sum(1 for r in journal.records() if r.get("kind") == "intent" and not r.get("exit")
+               and datetime.fromtimestamp(r["ts"], NEW_YORK).date() == today)
+
+
+def _check_exposure(ib, contract, order, *, limits: Limits, equity_usd: float, price: float) -> None:
+    """The caps apply to what the account would hold afterwards, not to this order alone."""
+    try:
+        positions = list(ib.positions())
+        resting = _committed(ib.reqAllOpenOrders(), contract, order.action)
+    except Exception as exc:  # noqa: BLE001 - an unknown book must block new risk
+        raise OrderRefused(f"positions or open orders unreadable ({exc}): refusing a new entry") from exc
+    held = sum(p.position for p in positions if _same(p.contract, contract))
+    sign = 1 if order.action == "BUY" else -1
+    resulting = abs(held + sign * (resting + order.totalQuantity)) * price
+    cap = equity_usd * limits.max_position_pct / 100
+    if resulting > cap:
+        raise OrderRefused(f"resulting {contract.symbol} position {resulting:,.0f} exceeds position cap {cap:,.0f} USD")
+    if limits.max_gross_pct is None:
+        return
+    others = [p for p in positions if p.position and not _same(p.contract, contract)]
+    foreign = sorted({p.contract.currency for p in others if p.contract.currency != "USD"})
+    if foreign:
+        raise OrderRefused(f"positions in {', '.join(foreign)}: gross exposure in USD is unknown, refusing a new entry")
+    gross = resulting + sum(abs(p.position) * p.avgCost for p in others)
+    gross_cap = equity_usd * limits.max_gross_pct / 100
+    if gross > gross_cap:
+        raise OrderRefused(f"gross exposure would be {gross:,.0f}, over the cap {gross_cap:,.0f} USD")
 
 
 def _check_duplicate(contract, order, journal: Journal, window_s: float) -> None:
@@ -162,7 +208,7 @@ def place(ib, contract, order, *, reason: str, journal: Journal, limits: Limits,
     with journal.lock():  # the checks and the send are one step: no other Tempo process can slip in between
         exit_order = is_exit(ib, contract, order)
         if not exit_order:
-            _check_entry(ib, order, journal=journal, state_path=state_path, limits=limits,
+            _check_entry(ib, contract, order, journal=journal, state_path=state_path, limits=limits,
                          equity_usd=equity_usd, ref_price=ref_price, now=now)
         return dispatch(ib, contract, order, reason=reason, journal=journal, limits=limits, exit_order=exit_order)
 

@@ -19,11 +19,21 @@ Exits are never refused by any limit (checked), so an X4 sell cannot be blocked 
 
 **Status, later on 2026-11-28:** 1 and 2 are fixed in the code and tested against fake brokers. The crypto close has not been tried on the paper account, and whether IBKR returns the 1-minute price it asks for is unverified. If it does not, the position is left open and the output says so. 3 to 7 are open.
 
+**Status, third update on 2026-11-28:** 3 to 7 are fixed in the code and tested against fake brokers, not yet on the server or the paper account.
+
+| # | What was built | What it does not cover |
+|---|----------------|------------------------|
+| 3 | `ledger_score` saves why each signal waits (`ledger/unscored.json`); `tempo.ledger` and `tempo.sequential` print the due-but-unscored count and reasons | The size of the bias is still unknown |
+| 4 | X4 cron line in `deploy/crontab`; the daily report checks the last X4 run (fresh, no error, nothing left unfilled) | With emails off, a problem is only in the logs |
+| 5 | Up to 3 IOC orders for what is left, each 0.5% through the latest 1-minute price; non-zero exit if more than the floor stays unfilled | A new execution behaviour, outside the frozen backtest like the rest of the execution rules |
+| 6 | Daily `reconcile` job; journal stock positions compared with the broker (report only); an unresolved order now blocks only its own symbol | Loosens the old block-everything rule. Crypto positions are not compared |
+| 7 | Resulting position per symbol under `max_position_pct`; all positions under `max_gross_pct` 100; at most `max_entries_per_day` 60 entry orders per New York day (the busiest day so far had 29) | Other symbols count at average cost, not market value, and their resting orders are not counted. A non-USD position blocks entries. The per-strategy off switch is not built |
+
 **Found when the server was checked the same day:**
 
-- **8. Exits never run on early-close days.** The exit jobs start at 15:46 ET, the market closes at 13:00 and `exits_allowed` is then false. On 2026-11-27 eight positions due that day stayed open; they are due again on the next trading day. Next early close: 2026-12-24. Fixed in `deploy/crontab` the same day with exit runs at 12:46, 12:50 and 12:55; the server needs those three lines added.
+- **8. Exits never run on early-close days.** The exit jobs start at 15:46 ET, the market closes at 13:00 and `exits_allowed` is then false. On 2026-11-27 eight positions due that day stayed open; they are due again on the next trading day. Next early close: 2026-12-24. Fixed in `deploy/crontab` the same day with exit runs at 12:46, 12:50 and 12:55, and the three lines were added to the server.
 - Opposite signals on one symbol net to zero at the broker while the journal tracks both. The exit code never closes more than is held, so no wrong order results, but those fills are lost to the slippage report.
-- The server crontab has an `x4_trade` line that `deploy/crontab` lacks, so item 4's "no cron line" applies to the repository only. Reinstalling the crontab from the repository would drop it.
+- The server crontab had an `x4_trade` line that `deploy/crontab` lacked, so item 4's "no cron line" applied to the repository only. The repository now has the line.
 
 Smaller items:
 

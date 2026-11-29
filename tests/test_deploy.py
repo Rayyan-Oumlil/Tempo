@@ -81,3 +81,14 @@ def test_exits_can_run_on_every_early_close_day():
     for day in EARLY_CLOSE_DAYS:
         open_runs = [job for h, m, job in exits if exits_allowed(datetime(day.year, day.month, day.day, h, m, tzinfo=EASTERN))]
         assert len(open_runs) >= 2 and "exits --final" in open_runs, (day, open_runs)
+
+
+def test_x4_trades_every_day_before_the_daily_report_reads_it():
+    lines = (ROOT / "deploy/crontab").read_text(encoding="utf-8").splitlines()
+    assert "20 20 * * * cd /opt/tempo && .venv/bin/python -m tempo.x4_trade >> logs/x4.log 2>&1" in lines
+    assert any(ln.startswith("30 21 * * * ") and "tempo.daily_report" in ln for ln in lines)
+
+
+def test_reconcile_runs_every_day_between_x4_and_the_daily_report():
+    lines = (ROOT / "deploy/crontab").read_text(encoding="utf-8").splitlines()
+    assert "45 20 * * * cd /opt/tempo && .venv/bin/python -m tempo.reconcile >> logs/reconcile.log 2>&1" in lines

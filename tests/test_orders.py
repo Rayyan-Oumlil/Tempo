@@ -1,6 +1,6 @@
 import pytest
 from fakes import CLOSED_NOW, OPEN_NOW, SPY, FakeIB
-from ib_async import LimitOrder, MarketOrder, StopOrder
+from ib_async import LimitOrder, MarketOrder, Stock, StopOrder
 
 from tempo.journal import Journal
 from tempo.orders import Limits, OrderRefused, broker_reason, place, record_outcome
@@ -312,3 +312,107 @@ def test_orders_in_different_groups_or_no_group_still_add_up(env):
     with pytest.raises(OrderRefused):   # 4 + 4 + 1 = 9 claimed, only 1 left
         place(ib, SPY, MarketOrder("SELL", 2), reason="x", limits=LIMITS, now=OPEN_NOW, **env)
     place(ib, SPY, MarketOrder("SELL", 1), reason="x", limits=LIMITS, now=OPEN_NOW, **env)
+
+
+def _an_hour_after(journal):
+    start = journal.records()[0]["ts"]
+    journal._clock = lambda: start + 3600
+
+
+def test_an_unresolved_order_blocks_only_its_own_symbol(env):
+    env["journal"].append("intent", ref="old", symbol="BTC")
+    _an_hour_after(env["journal"])
+    ib = FakeIB()
+    entry(ib, env, MarketOrder("BUY", 1))  # SPY is not the symbol in doubt
+    assert len(ib.placed) == 1
+
+
+def test_an_unresolved_order_without_a_symbol_blocks_everything(env):
+    env["journal"].append("intent", ref="old")
+    _an_hour_after(env["journal"])
+    with pytest.raises(OrderRefused, match="reconcile"):
+        entry(FakeIB(), env, MarketOrder("BUY", 1))
+
+
+# --- total limits: the position, the whole book and the day, not just one order -----------------------------------
+
+def test_cap_counts_the_shares_already_held(env):
+    entry(FakeIB(positions={"SPY": 400}), env, MarketOrder("BUY", 100))  # 500 x 100 = 50,000: exactly at the cap
+    with pytest.raises(OrderRefused, match="position cap"):
+        entry(FakeIB(positions={"SPY": 400}), env, MarketOrder("BUY", 101))
+
+
+def test_cap_counts_a_resting_order_on_the_same_side(env):
+    ib = FakeIB(fill=False)
+    entry(ib, env, LimitOrder("BUY", 300, 100.0))
+    with pytest.raises(OrderRefused, match="position cap"):
+        entry(ib, env, LimitOrder("BUY", 300, 99.0))
+
+
+BOOK = Limits(max_position_pct=50.0, max_gross_pct=100.0)
+
+
+def test_gross_exposure_counts_every_position_long_or_short(env):
+    entry(FakeIB(positions={"AAA": 600, "BBB": -300}), env, MarketOrder("BUY", 100), limits=BOOK)  # 90,000 + 10,000
+    with pytest.raises(OrderRefused, match="gross exposure"):
+        entry(FakeIB(positions={"AAA": 600, "BBB": -300}), env, MarketOrder("BUY", 101), limits=BOOK)
+
+
+def test_positions_in_another_currency_block_entries_not_exits(env):
+    ib = FakeIB(positions={"SPY": 10, "XYZ": 5})
+    ib._contract = lambda symbol: SPY if symbol == "SPY" else Stock(symbol, "SMART", "CAD", conId=1)
+    with pytest.raises(OrderRefused, match="CAD"):
+        entry(ib, env, limits=BOOK)
+    place(ib, SPY, MarketOrder("SELL", 10), reason="exit", limits=BOOK, **env)
+    assert ib.held["SPY"] == 0
+
+
+def test_entry_refused_when_the_book_cannot_be_read(env):
+    ib = FakeIB()
+    ib.positions_raise = True
+    with pytest.raises(OrderRefused, match="positions"):
+        entry(ib, env)
+    assert ib.placed == []
+
+
+def test_entries_per_day_are_limited_and_exits_are_not_counted(tmp_path):
+    clock = [1_794_000_000.0]
+    env = {"journal": Journal(tmp_path / "j.jsonl", clock=lambda: clock[0]), "state_path": tmp_path / "state.json"}
+    limits = Limits(max_position_pct=50.0, max_entries_per_day=2, stale_intent_s=1e9)  # no outcomes recorded here
+    ib = FakeIB()
+    entry(ib, env, MarketOrder("BUY", 1), limits=limits)
+    clock[0] += 10
+    place(ib, SPY, MarketOrder("SELL", 1), reason="exit", limits=limits, **env)  # does not use up an entry
+    clock[0] += 10
+    entry(ib, env, MarketOrder("BUY", 2), limits=limits)
+    clock[0] += 10
+    with pytest.raises(OrderRefused, match="2 entries already sent today"):
+        entry(ib, env, MarketOrder("BUY", 3), limits=limits)
+    place(ib, SPY, MarketOrder("SELL", 2), reason="exit", limits=limits, **env)  # still allowed at the limit
+    clock[0] += 86_400
+    entry(ib, env, MarketOrder("BUY", 4), limits=limits)
+
+
+def test_default_limits_come_from_rules_json():
+    from tempo.ibutil import default_limits
+    got = default_limits()
+    assert (got.max_gross_pct, got.max_entries_per_day) == (100.0, 60)
+
+
+@pytest.mark.parametrize("missing", ["max_gross_pct", "max_entries_per_day"])
+def test_rules_without_a_total_limit_are_rejected(tmp_path, missing):
+    import json
+
+    from tempo.risk import load_rules
+    rules = {"risk_per_trade_pct": 2, "max_position_pct": 100, "max_daily_loss_pct": 5,
+             "max_gross_pct": 100, "max_entries_per_day": 60}
+    del rules[missing]
+    (tmp_path / "rules.json").write_text(json.dumps(rules), encoding="utf-8")
+    with pytest.raises(ValueError, match=missing):
+        load_rules(tmp_path / "rules.json")
+
+
+def test_the_order_door_and_the_sizing_report_use_the_same_gross_cap():
+    from tempo.exposure import MAX_GROSS_PCT
+    from tempo.risk import load_rules
+    assert load_rules().max_gross_pct == MAX_GROSS_PCT

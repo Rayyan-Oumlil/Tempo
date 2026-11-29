@@ -49,8 +49,9 @@ def test_invalid_rules_rejected(risk, cap):
 
 def test_load_rules_from_json(tmp_path):
     p = tmp_path / "rules.json"
-    p.write_text(json.dumps({"risk_per_trade_pct": 0.5, "max_position_pct": 5, "max_daily_loss_pct": 3}))
-    assert load_rules(p) == RiskRules(0.5, 5, 3)
+    p.write_text(json.dumps({"risk_per_trade_pct": 0.5, "max_position_pct": 5, "max_daily_loss_pct": 3,
+                             "max_gross_pct": 80, "max_entries_per_day": 10}))
+    assert load_rules(p) == RiskRules(0.5, 5, 3, 80, 10)
 
 
 def test_load_rules_missing_key_fails(tmp_path):

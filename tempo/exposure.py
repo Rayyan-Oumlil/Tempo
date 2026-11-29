@@ -1,4 +1,5 @@
-"""D3 + D4 as pure functions. NOT wired into the order path (plan: needs a broker dry run first).
+"""D3 + D4 as pure functions. NOT wired into the order path (plan: needs a broker dry run first). The one exception is the
+gross cap, which the order door enforces on its own from rules.json (max_gross_pct).
 
 book:   [{"symbol", "notional" (signed USD: long +, short -), "beta", "sector"}]
 net exposure  = sum of signed notionals; it must stay within MAX_NET_PCT of equity.

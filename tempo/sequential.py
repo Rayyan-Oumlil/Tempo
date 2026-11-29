@@ -21,9 +21,12 @@ import math
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from datetime import datetime
 from statistics import NormalDist, mean, pstdev, variance
 
-from tempo.ledger import Ledger
+from tempo.hours import EASTERN
+from tempo.ledger import HORIZONS, Ledger
+from tempo.unscored import REASONS_NAME, by_source, load_reasons
 
 N = NormalDist()
 MIN_DAYS = 10            # fewer cohort days than this: no interval or p-value is shown
@@ -156,6 +159,12 @@ def main() -> int:  # pragma: no cover - entry point
     print(render(analyse(kept + clean_view(signals, kept))))
     if excluded:
         print("left out, short with no shares to borrow: " + ", ".join(f"{k} {v}" for k, v in sorted(excluded.items())))
+    late = by_source(signals, ledger.scores(), datetime.now(EASTERN).date(),
+                     load_reasons(ledger.journal.path.with_name(REASONS_NAME)), HORIZONS)
+    if late:
+        print("not in the table (a dropped stock can bias a mean in either direction):")
+        for line in late:
+            print("  " + line)
     return 0
 
 

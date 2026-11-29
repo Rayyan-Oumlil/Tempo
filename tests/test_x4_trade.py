@@ -86,3 +86,133 @@ def test_live_hold_sends_nothing():
     sent = []
     rec = t.run_once(FakeIB(0.1), SimpleNamespace(conId=7), sig(0.5), 12_000, True, lambda *a, **k: sent.append(1), NOW)
     assert rec["plan"]["action"] == "HOLD" and not sent
+
+
+# --- fills, retries and health ---------------------------------------------------------------------------------
+
+def book(*results, quotes=(61_000.0, 61_000.0)):
+    """A fake broker side: each result is (status, filled) for one sent order."""
+    sent, pending, prices = [], list(results), list(quotes)
+
+    def sender(ib, contract, order, *, reason, close):
+        sent.append((order, close))
+        return SimpleNamespace(order=SimpleNamespace(orderId=len(sent)))
+
+    def settle(trade):
+        status, filled = pending.pop(0)
+        return {"status": status, "filled": filled}
+
+    def quote():
+        return prices.pop(0) if prices else None
+
+    return sent, sender, settle, quote
+
+
+def run(sender, settle, quote, held=0.0, weight=0.5):
+    return t.run_once(FakeIB(held), SimpleNamespace(conId=7), sig(weight), 12_000, True, sender, NOW, settle=settle, quote=quote)
+
+
+def test_a_full_fill_sends_once_and_leaves_nothing():
+    sent, sender, settle, quote = book(("Filled", 0.1))
+    rec = run(sender, settle, quote)
+    assert len(sent) == 1 and rec["unfilled_qty"] == 0 and t.exit_code(rec) == 0
+
+
+def test_an_unfilled_order_is_retried_at_the_latest_price_for_what_is_left():
+    sent, sender, settle, quote = book(("Cancelled", 0.04), ("Filled", 0.06))
+    rec = run(sender, settle, quote)
+    (first, first_ref), (second, second_ref) = sent
+    assert (first.totalQuantity, first.lmtPrice, first_ref) == (0.1, 60_300.0, 60_000.0)
+    assert (second.totalQuantity, second.lmtPrice, second_ref) == (0.06, 61_305.0, 61_000.0)
+    assert rec["unfilled_qty"] == 0 and t.exit_code(rec) == 0 and len(rec["attempts"]) == 2
+
+
+def test_it_gives_up_after_three_orders_and_exits_non_zero():
+    sent, sender, settle, quote = book(("Cancelled", 0.0), ("Cancelled", 0.0), ("Cancelled", 0.0), quotes=(61_000.0,) * 5)
+    rec = run(sender, settle, quote)
+    assert len(sent) == 3 and rec["unfilled_qty"] == 0.1 and t.exit_code(rec) == 1
+
+
+def test_no_retry_while_the_order_may_still_be_working():
+    sent, sender, settle, quote = book(("Submitted", 0.0))
+    rec = run(sender, settle, quote)
+    assert len(sent) == 1 and t.exit_code(rec) == 1 and "still working" in rec["stopped"]
+
+
+def test_no_retry_after_a_rejection():
+    sent, sender, _, quote = book()
+    rec = run(sender, lambda trade: {"status": "Inactive", "filled": 0.0, "reason_kind": "rejected", "reason_text": "no"}, quote)
+    assert len(sent) == 1 and t.exit_code(rec) == 1 and "rejected" in rec["stopped"]
+
+
+def test_no_price_means_no_retry_never_a_guess():
+    sent, sender, settle, quote = book(("Cancelled", 0.0), quotes=())
+    rec = run(sender, settle, quote)
+    assert len(sent) == 1 and t.exit_code(rec) == 1 and "no latest price" in rec["stopped"]
+
+
+def test_a_refused_retry_keeps_the_record_of_the_first_order():
+    sent, sender, settle, quote = book(("Cancelled", 0.04))
+
+    def refusing(ib, contract, order, *, reason, close):
+        if sent:
+            raise RuntimeError("daily loss limit hit")
+        return sender(ib, contract, order, reason=reason, close=close)
+
+    rec = run(refusing, settle, quote)
+    assert len(rec["attempts"]) == 1 and rec["unfilled_qty"] == 0.06 and "daily loss" in rec["stopped"]
+
+
+def test_a_remainder_under_the_floor_is_not_chased():
+    sent, sender, settle, quote = book(("Cancelled", 0.0999))
+    rec = run(sender, settle, quote)
+    assert len(sent) == 1 and rec["unfilled_qty"] == 0 and t.exit_code(rec) == 0
+
+
+def test_a_sell_retries_below_the_latest_price():
+    sent, sender, settle, quote = book(("Cancelled", 0.0), ("Filled", 0.1), quotes=(50_000.0,))
+    run(sender, settle, quote, held=0.1, weight=0.0)
+    assert (sent[1][0].action, sent[1][0].lmtPrice) == ("SELL", 49_750.0)
+
+
+def line(**over):
+    base = {"ts": "2026-11-24T01:20:00+00:00", "live": True, "signal": {"close": 60_000.0, "on": True},
+            "plan": {"action": "HOLD", "qty": 0.0, "target_qty": 0.1, "held_qty": 0.1}, "sent": False}
+    return {**base, **over}
+
+
+def health(*records, now=NOW):
+    import json
+    return t.health("\n".join(json.dumps(r) for r in records) if records else None, now)
+
+
+def test_a_fresh_healthy_run_has_no_problem_and_states_the_position():
+    problems, status = health(line())
+    assert problems == () and status == "X4 (live): signal on, held 0.1 BTC, target 0.1 BTC"
+
+
+def test_after_a_filled_order_the_status_shows_the_new_position():
+    _, status = health(line(plan={"action": "SELL", "qty": 0.1, "target_qty": 0.0, "held_qty": 0.1}, sent=True, filled_qty=0.1,
+                            unfilled_qty=0.0, signal={"close": 1.0, "on": False}))
+    assert status == "X4 (live): signal off, held 0.0 BTC, target 0.0 BTC"
+
+
+@pytest.mark.parametrize("records, word", [
+    ((), "never logged"),
+    ((line(), {"ts": "2026-11-24T01:25:00+00:00", "error": "boom"}), "boom"),
+    ((line(ts="2026-11-22T01:20:00+00:00"),), "not run for 48 h"),
+    ((line(sent=True, filled_qty=0.0, unfilled_qty=0.1, stopped="no latest price"),), "0.1 BTC not filled"),
+])
+def test_each_x4_failure_is_named(records, word):
+    problems, _ = health(*records)
+    assert len(problems) == 1 and word in problems[0]
+
+
+def test_yesterdays_run_is_already_stale_when_the_report_reads_it():
+    problems, _ = health(line(ts="2026-11-23T00:20:00+00:00"))  # 25 h before: today's run is missing
+    assert len(problems) == 1 and "not run for 25 h" in problems[0]
+
+
+def test_a_damaged_last_line_is_a_problem():
+    problems, _ = t.health('{"ts": "2026-11-24T01:20', NOW)
+    assert len(problems) == 1 and "unreadable" in problems[0]

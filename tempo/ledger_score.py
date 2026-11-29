@@ -4,7 +4,8 @@ Usage: python -m tempo.ledger_score      (needs IB Gateway; read-only; downloads
 
 Each symbol and SPY are fetched once (daily bars for the dates and the beta, 5-minute bars for the executable entry and
 exit prices; see exec_score.py). A signal that cannot be scored yet (the horizon has not elapsed, a bar or the beta
-history is missing) is left alone and reported as waiting; scores already written are never rewritten.
+history is missing) is left alone and reported as waiting; scores already written are never rewritten. Why each one
+waits is saved beside the ledger (unscored.json) so the reports can say it (tempo/unscored.py).
 """
 from __future__ import annotations
 
@@ -12,9 +13,10 @@ import sys
 from typing import Callable
 
 from tempo.data import Bars, drop_incomplete_today_bars
-from tempo.exec_score import Intraday, score_signal_exec
+from tempo.exec_score import Intraday, score_signal_exec, why_unscored
 from tempo.hours import EASTERN
 from tempo.ledger import HORIZONS, Ledger, unscored
+from tempo.unscored import REASONS_NAME, save_reasons
 
 BENCHMARK = "SPY"
 
@@ -24,7 +26,8 @@ INTRADAY_DURATION = "2 M"
 
 
 def score_pending(ledger: Ledger, get_bars: Callable[[str], Bars | None], get_intraday: Callable[[str], Intraday | None],
-                  horizons: tuple[int, ...] = HORIZONS) -> tuple[int, int]:
+                  horizons: tuple[int, ...] = HORIZONS,
+                  on_waiting: Callable[[dict, int, str], None] = lambda signal, horizon, why: None) -> tuple[int, int]:
     """Returns (scores written, scores still waiting for more days or data)."""
     todo = unscored(ledger, horizons)
     if not todo:
@@ -46,12 +49,12 @@ def score_pending(ledger: Ledger, get_bars: Callable[[str], Bars | None], get_in
     fresh, waiting = [], 0
     for signal, horizon in todo:
         stock, stock_intra = bars_for(signal["symbol"]), intraday_for(signal["symbol"])
-        if stock is None or bench is None or stock_intra is None or bench_intra is None:
-            waiting += 1
-            continue
-        score = score_signal_exec(signal, stock, bench, stock_intra, bench_intra, horizon)
+        score = None
+        if stock is not None and bench is not None and stock_intra is not None and bench_intra is not None:
+            score = score_signal_exec(signal, stock, bench, stock_intra, bench_intra, horizon)
         if score is None:
             waiting += 1
+            on_waiting(signal, horizon, why_unscored(signal, stock, bench, stock_intra, bench_intra, horizon))
         else:
             fresh.append(score)
     return ledger.record_scores(fresh), waiting
@@ -98,10 +101,14 @@ def main() -> int:
     load_dotenv()
     ib = connect(load_config())
     ib.RequestTimeout = 60
+    ledger = Ledger()
+    reasons: dict[tuple[str, int], str] = {}
     try:
-        written, waiting = score_pending(Ledger(), lambda s: ibkr_bars(ib, s), lambda s: ibkr_intraday(ib, s))
+        written, waiting = score_pending(ledger, lambda s: ibkr_bars(ib, s), lambda s: ibkr_intraday(ib, s),
+                                         on_waiting=lambda s, h, why: reasons.update({(s["signal_id"], h): why}))
     finally:
         ib.disconnect()
+    save_reasons(ledger.journal.path.with_name(REASONS_NAME), reasons)
     print(f"scores written: {written}; still waiting: {waiting}")
     return 0
 

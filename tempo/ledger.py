@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 from tempo.data import Bars
 from tempo.journal import Journal
 from tempo.overnight import t_statistic
+from tempo.unscored import REASONS_NAME, load_reasons, overdue, summary
 
 LEDGER_FILE = Path(__file__).resolve().parents[1] / "ledger" / "ledger.jsonl"
 HORIZONS = (1, 5, 21)
@@ -152,12 +153,16 @@ def report(ledger: Ledger | None = None) -> str:
     if not sources:
         return "ledger is empty: no signals recorded yet"
     lines = []
+    today = datetime.fromtimestamp(ledger.journal.now(), NEW_YORK).date()
+    reasons = load_reasons(ledger.journal.path.with_name(REASONS_NAME))
     for source in sources:
         sigs = ledger.signals(source)
         lines.append(f"{source}: {len(sigs)} signals ({sigs[0]['date_et']} to {sigs[-1]['date_et']})")
         scored = ledger.scores(source)
+        done = {(s["signal_id"], s["horizon"]) for s in scored}
         for h in HORIZONS:
-            lines.append(f"  {h:>2}-day: " + status_line(*summarize([s for s in scored if s["horizon"] == h])))
+            lines.append(f"  {h:>2}-day: " + status_line(*summarize([s for s in scored if s["horizon"] == h]))
+                         + " | " + summary(overdue(sigs, done, today, (h,)), reasons))
         primary = HORIZONS[-1]
         at = primary if sum(1 for s in scored if s["horizon"] == primary) >= 2 else HORIZONS[0]
         lines.append(power_line([s["net_excess"] for s in scored if s["horizon"] == at], at, _per_week(sigs))

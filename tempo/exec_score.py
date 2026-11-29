@@ -22,7 +22,7 @@ from tempo.data import Bars
 from tempo.hours import session_close
 from tempo.ledger import METHOD, ROUND_TRIP_COST
 
-__all__ = ["METHOD", "Intraday", "beta_before", "exit_hhmm", "score_signal_exec"]
+__all__ = ["METHOD", "Intraday", "beta_before", "exit_hhmm", "score_signal_exec", "why_unscored"]
 
 ENTRY_HHMM = "09:40"
 EXIT_MINUTES_BEFORE_CLOSE = 15
@@ -85,3 +85,28 @@ def score_signal_exec(signal: dict, daily: Bars, bench_daily: Bars, intra: Intra
             "method": METHOD, "entry_date": entry_date, "exit_date": exit_date, "ret": ret, "bench_ret": bench_ret,
             "excess": ret - bench_ret, "net_excess": ret - bench_ret - cost, "round_trip_cost": cost, "beta": beta,
             "entry_px": entry_px, "exit_px": exit_px}
+
+
+def why_unscored(signal: dict, daily: Bars | None, bench: Bars | None, intra: Intraday | None,
+                 bench_intra: Intraday | None, horizon: int) -> str:
+    """The first input score_signal_exec would miss, in its order."""
+    if daily is None:
+        return "no daily bars"
+    if intra is None:
+        return "no 5-minute bars"
+    if bench is None or bench_intra is None:
+        return "no SPY data"
+    entry = next((i for i, d in enumerate(daily.dates) if d > signal["date_et"]), None)
+    if entry is None or entry + horizon - 1 >= len(daily.dates):
+        return "daily bars end before the exit day"
+    entry_date, exit_date = daily.dates[entry], daily.dates[entry + horizon - 1]
+    exit_time = exit_hhmm(date.fromisoformat(exit_date))
+    if intra.open_at(entry_date, ENTRY_HHMM) is None:
+        return f"no {ENTRY_HHMM} bar on the entry day"
+    if intra.open_at(exit_date, exit_time) is None:
+        return "no exit bar on the exit day"
+    if bench_intra.open_at(entry_date, ENTRY_HHMM) is None or bench_intra.open_at(exit_date, exit_time) is None:
+        return "no SPY 5-minute bar"
+    if beta_before(daily, bench, entry_date) is None:
+        return "too little history for a beta"
+    return "reason not recorded"
