@@ -216,3 +216,55 @@ def test_yesterdays_run_is_already_stale_when_the_report_reads_it():
 def test_a_damaged_last_line_is_a_problem():
     problems, _ = t.health('{"ts": "2026-11-24T01:20', NOW)
     assert len(problems) == 1 and "unreadable" in problems[0]
+
+
+# --- late prices: later runs the same day try again -------------------------------------------------------------
+
+STALE = {"ts": "2026-11-24T01:25:00+00:00", "error": "RuntimeError('price data is stale: last completed day is x')"}
+
+
+def evaluated(as_of, **over):
+    return line(ts="2026-11-23T03:20:00+00:00", signal={"close": 60_000.0, "on": True, "as_of": as_of}, **over)
+
+
+def test_waiting_for_tonights_price_is_not_a_problem_when_yesterday_was_evaluated():
+    problems, status = health(evaluated("2026-11-22"), STALE)  # NOW is 11-24 UTC: 11-22 was yesterday evening's job
+    assert problems == ()
+    assert status == "X4 (live): signal on, held 0.1 BTC, target 0.1 BTC; waiting for a newer close (evaluated 2026-11-22)"
+
+
+def test_a_whole_day_without_a_price_is_a_problem():
+    problems, _ = health(evaluated("2026-11-21"), STALE)
+    assert len(problems) == 1 and "stale" in problems[0] and "last day evaluated 2026-11-21" in problems[0]
+
+
+def test_another_error_is_a_problem_even_after_a_good_day():
+    problems, _ = health(evaluated("2026-11-22"), {"ts": STALE["ts"], "error": "ConnectionError('no gateway')"})
+    assert len(problems) == 1 and "no gateway" in problems[0]
+
+
+def test_yesterdays_unfilled_order_stays_visible_while_waiting():
+    problems, _ = health(evaluated("2026-11-22", sent=True, filled_qty=0.0, unfilled_qty=0.1, stopped="no price"), STALE)
+    assert len(problems) == 1 and "0.1 BTC not filled" in problems[0]
+
+
+def test_never_evaluated_is_a_problem():
+    problems, _ = health(STALE)
+    assert len(problems) == 1 and "never" in problems[0]
+
+
+def test_a_failure_between_the_good_run_and_the_late_price_is_not_hidden():
+    refused = {"ts": "2026-11-23T08:20:00+00:00", "error": "OrderRefused('daily loss limit')"}
+    problems, _ = health(evaluated("2026-11-22"), refused, STALE)
+    assert len(problems) == 1 and "daily loss limit" in problems[0]
+
+
+def test_a_later_good_run_clears_an_earlier_failure():
+    refused = {"ts": "2026-11-23T01:20:00+00:00", "error": "OrderRefused('daily loss limit')"}
+    assert health(refused, evaluated("2026-11-22"), STALE)[0] == ()
+
+
+def test_waiting_does_not_excuse_a_cron_that_stopped():
+    old = {**STALE, "ts": "2026-11-23T01:25:00+00:00"}
+    problems, _ = health(evaluated("2026-11-22"), old)
+    assert len(problems) == 1 and "not run for 24 h" in problems[0]

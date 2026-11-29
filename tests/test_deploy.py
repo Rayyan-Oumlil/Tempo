@@ -86,6 +86,8 @@ def test_exits_can_run_on_every_early_close_day():
 def test_x4_trades_every_day_before_the_daily_report_reads_it():
     lines = (ROOT / "deploy/crontab").read_text(encoding="utf-8").splitlines()
     assert "20 20 * * * cd /opt/tempo && .venv/bin/python -m tempo.x4_trade >> logs/x4.log 2>&1" in lines
+    runs = [ln.split()[:2] for ln in lines if "tempo.x4_trade" in ln and not ln.startswith("#")]
+    assert runs == [["20", "20"], ["20", "22"], ["20", "3"], ["20", "8"]]  # later tries: Yahoo's close can be hours late
     assert any(ln.startswith("30 21 * * * ") and "tempo.daily_report" in ln for ln in lines)
 
 

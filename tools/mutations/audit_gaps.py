@@ -30,7 +30,12 @@ M = [
     ("unlimited retries", "x4_trade", "elif len(attempts) >= MAX_ATTEMPTS:", "elif False:"),
     ("retry sends the full size again", "x4_trade", "replace(plan, qty=remaining)", "plan"),
     ("unfilled run exits zero", "x4_trade", 'return 1 if record.get("unfilled_qty") else 0', "return 0"),
-    ("stale X4 run passes", "x4_trade", "if age_h > STALE_AFTER_H:", "if False:"),
+    ("stale X4 run passes", "x4_trade", "if age_h > STALE_AFTER_H else []", "if False else []"),
+    # X4 late price
+    ("late price always forgiven", "x4_trade", "if as_of is None or as_of < (now.date() - timedelta(days=2)).isoformat():", "if as_of is None:"),
+    ("error before a late price passes", "x4_trade", 'if "error" in earlier:', "if False:"),
+    ("whole missed day forgiven", "x4_trade", "timedelta(days=2)).isoformat()", "timedelta(days=3)).isoformat()"),
+    ("failure before a late price hidden", "x4_trade", 'if STALE_PRICE not in record.get("error", ""):', 'if "error" not in record:'),
     # reconcile
     ("shorts compared as longs", "reconcile", 'e["direction"] * e["qty"]', 'e["qty"]'),
     ("position mismatch passes", "reconcile", "    if off:\n", "    if False:\n"),

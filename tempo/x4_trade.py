@@ -13,6 +13,8 @@ the last close with tif IOC, trades smaller than max(2% of the sleeve, 10 USD) a
 after the daily close instead of one day later. What an IOC order did not fill is sent again, 0.5% through the latest
 1-minute price, at most MAX_ATTEMPTS orders in total, and only after the broker says the previous one is finished and
 was not rejected. A run that leaves more than the floor unfilled exits non-zero.
+Cron tries four times a day because the price source can be hours late. Each run plans from the position the broker
+holds, so a day already acted on is a HOLD and a partial fill is topped up.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ MIN_TRADE_FRAC, MIN_TRADE_USD = 0.02, 10.0
 QTY_DECIMALS = 8
 MAX_ATTEMPTS = 3
 FINISHED = frozenset({"Filled", "Cancelled", "ApiCancelled", "Inactive"})
+STALE_PRICE = "price data is stale"
 STALE_AFTER_H = 12.0  # read by the daily report about an hour after the run; yesterday's run must not pass as today's
 LOG_FILE = Path(__file__).resolve().parent.parent / "logs" / "x4.jsonl"
 
@@ -76,7 +79,7 @@ def build_order(plan: Plan, close: float, tick: float = 0.25):  # type: ignore[n
 def require_fresh(sig: X4Signal, now: datetime) -> None:
     expected = (now.astimezone(timezone.utc).date() - timedelta(days=1)).isoformat()
     if sig.as_of != expected:
-        raise RuntimeError(f"price data is stale: last completed day is {sig.as_of}, expected {expected}. Refusing to trade.")
+        raise RuntimeError(f"{STALE_PRICE}: last completed day is {sig.as_of}, expected {expected}. Refusing to trade.")
 
 
 def parse_env(env: dict[str, str]) -> tuple[bool, float | None]:
@@ -142,9 +145,22 @@ def exit_code(record: dict) -> int:
     return 1 if record.get("unfilled_qty") else 0
 
 
+def _before_late_price(lines: list[str]) -> dict:
+    """The newest record that is not a stale-price refusal: the last evaluation, or a different error after it."""
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if STALE_PRICE not in record.get("error", ""):
+            return record
+    return {}
+
+
 def health(log_text: str | None, now: datetime) -> tuple[tuple[str, ...], str]:
     """(problems, one status line) from the text of logs/x4.jsonl. The position is what the broker held when X4 last
-    ran, plus what that run filled."""
+    evaluated, plus what that run filled. Yahoo can publish a close hours late and the later cron runs try again, so a
+    stale-price refusal is no problem while the day before has been evaluated."""
     lines = [ln for ln in (log_text or "").splitlines() if ln.strip()]
     if not lines:
         return ("X4 has never logged a run (logs/x4.jsonl)",), ""
@@ -153,20 +169,25 @@ def health(log_text: str | None, now: datetime) -> tuple[tuple[str, ...], str]:
         age_h = (now - datetime.fromisoformat(last["ts"])).total_seconds() / 3600
     except (ValueError, KeyError, TypeError):
         return ("X4: the last line of logs/x4.jsonl is unreadable",), ""
+    problems = [f"X4 has not run for {age_h:.0f} h"] if age_h > STALE_AFTER_H else []
+    waiting = ""
     if "error" in last:
-        return (f"X4 last run failed: {last['error'][:160]}",), ""
-    problems: list[str] = []
-    if age_h > STALE_AFTER_H:
-        problems.append(f"X4 has not run for {age_h:.0f} h")
+        earlier = _before_late_price(lines)  # a different error is its own "earlier" record
+        if "error" in earlier:
+            return (f"X4 failed: {earlier['error'][:160]}",), ""
+        as_of = earlier.get("signal", {}).get("as_of")
+        if as_of is None or as_of < (now.date() - timedelta(days=2)).isoformat():
+            return (f"X4 last run failed: {last['error'][:160]} (last day evaluated {as_of or 'never'})",), ""
+        last, waiting = earlier, f"; waiting for a newer close (evaluated {as_of})"
     if "plan" not in last:
-        return tuple(problems), "X4: signal only (no sleeve configured)"
+        return tuple(problems), "X4: signal only (no sleeve configured)" + waiting
     plan = last["plan"]
     if last.get("unfilled_qty"):
         problems.append(f"X4 order incomplete: {last['unfilled_qty']} BTC not filled ({last.get('stopped', 'no reason logged')})")
     sign = 1 if plan["action"] == "BUY" else -1
     held = round(plan["held_qty"] + sign * last.get("filled_qty", 0.0), QTY_DECIMALS)
     status = (f"X4 ({'live' if last['live'] else 'dry run'}): signal {'on' if last['signal']['on'] else 'off'}, "
-              f"held {held} BTC, target {plan['target_qty']} BTC")
+              f"held {held} BTC, target {plan['target_qty']} BTC{waiting}")
     return tuple(problems), status
 
 

@@ -24,7 +24,7 @@ VPS via `deploy/crontab`, same ET times). Your only daily job: keep IB Gateway l
 | 16:35, 18:00 | evening | `tempo.snapshots shortstock` (borrow file, before any signal), then `tempo.earnings_reaction` (only on the reaction day, after 16:20), `analyst_actions`, `weekly_reversal`, `news_split` (B4, both legs), `ledger_score`, `ledger`, commit and push the ledger |
 | 19:15, 20:30 | late | after FINRA publishes: `snapshots`, `option_snapshot`, `short_volume`, `earnings_reaction_small`, `event_risk` (D5 log), `ledger_score`, `autopsy`, `champion`, commit and push |
 | every 10 min | watchdog | `tempo.watchdog`: a full API round trip (positions, orders, executions), not just the socket; restarts the Gateway container after 3 bad checks |
-| 20:20 (every day) | X4 | `tempo.x4_trade`: the BTC signal after the daily close; a dry run unless `X4_LIVE=1`; retries what did not fill, up to 3 orders |
+| 20:20, then 22:20, 03:20, 08:20 (every day) | X4 | `tempo.x4_trade`: the BTC signal after the daily close; a dry run unless `X4_LIVE=1`; retries what did not fill, up to 3 orders per run. The later runs cover a late price source; the report only flags a late price once a whole day was missed |
 | 20:45 (every day) | reconcile | `tempo.reconcile` (read-only): unconfirmed orders, new fills, journal stock positions against the broker's |
 | 21:30 | daily report | `tempo.daily_report` emails one line "all good" or "N PROBLEM(S)": watchdog, failed jobs, backup, disk, data collectors, paper fills vs ledger, Gateway login errors, the last X4 run and the last reconcile |
 
