@@ -72,6 +72,7 @@ def steps_for(job: str, today: date) -> list[Step]:
         return [Step((py, "-m", "tempo.snapshots")), Step((py, "-m", "tempo.option_snapshot")),
                 Step((py, "-m", "tempo.short_volume")), Step((py, "-m", "tempo.earnings_reaction_small")),
                 Step((py, "-m", "tempo.event_risk")), Step((py, "-m", "tempo.orb"), timeout_s=ORB_TIMEOUT_S),
+                Step((py, "-m", "tempo.daily_setups"), timeout_s=ORB_TIMEOUT_S),
                 Step((py, "-m", "tempo.ledger_score")),
                 Step((py, "-m", "tempo.autopsy")), Step((py, "-m", "tempo.champion")),
                 Step((py, "-m", "tempo.news_archive"), timeout_s=NEWS_ARCHIVE_TIMEOUT_S)]

@@ -1,0 +1,42 @@
+{
+ "_note": "Pre-registered 2026-12-02 (evening), BEFORE tempo.daily_setups recorded any signal and before any return of these rules was seen. Do not edit to fit a result. To change a rule, add a dated entry to docs/research/log.md saying why, then edit.",
+ "purpose": "Do the five daily-chart setups of the open-source day-trader-skill repo (github.com/Jakeschincariol/day-trader-skill, trader-scanner 'daily') predict the next days' returns of liquid US stocks? The repo scans for them and says a scan is 'a list of charts that match a rule, not a list of stocks to buy'; it publishes no forward result. Tempo rebuilds the rules from the repo's description; no code from the repo runs here. All five are tested long, the direction the setups are named for (breakout, flag, reclaim, bounce); 'oversold' is read as a long mean-reversion bet.",
+ "source_names": ["setup_breakout_20d_v1", "setup_bull_flag_v1", "setup_reclaim_ma20_v1", "setup_oversold_v1", "setup_oversold_bounce_v1"],
+ "data": "IBKR daily TRADES bars (regular hours), 3 months, for evidence/universe_sp500_20261111.txt (501 symbols); the liquidity filter is Tempo's shared one (close at least 5.00 USD, 20-day average dollar volume at least 5,000,000 USD).",
+ "event_rule": "After the close of trading day D (the late job, from 19:15 ET), using the complete daily closes up to and including D, with at least 30 bars. closes = c[0..n-1], last = c[n-1]. ma20 = mean of the last 20 closes; ma20_prev = mean of the 20 closes before the last one. RSI(14) is Wilder's: the first average gain and loss are simple means of the first 14 changes, then avg = (avg*13 + x)/14.",
+ "setups": {
+  "setup_breakout_20d_v1": "last close is above every one of the 20 closes before it",
+  "setup_bull_flag_v1": "c[-6]/c[-16]-1 > 10% (up more than 10% over the ten sessions before the last five) AND (max(last 5 closes) - min(last 5 closes)) / last < 5%",
+  "setup_reclaim_ma20_v1": "the previous close was below ma20_prev AND the last close is above ma20",
+  "setup_oversold_v1": "RSI(14) of the closes up to D is under 30",
+  "setup_oversold_bounce_v1": "RSI(14) of the closes up to D-1 was under 30 AND the last close is above the previous close"
+ },
+ "signal_rule": "Each source records long signals (+1) for the symbols matching its setup on D that pass the liquidity filter. At most 10 per source per day: the 10 with the highest dollar volume on D (close x volume), ties by symbol. event_id is D (YYYYMMDD); price is the close of D. A day that is not recorded on D is lost, never recorded late.",
+ "timing": "Entry is the 09:40 ET price of the first trading day strictly after the ledger date (exec_v2).",
+ "cost_assumption": "round_trip_cost 0.002 (20 bps).",
+ "ledger": "horizons 1, 5 and 21 trading days against SPY; primary horizon 5",
+ "multiplicity": "About fourteen ledger sources will run at once with these five. Each source here needs t above 3.0 (Bonferroni, one-sided 5%, rounded up).",
+ "full_test": {
+  "minimum_scored_signal_days_at_primary_horizon": 120,
+  "pass_all_of": [
+   "mean net excess return at 5 days above 0.3% after the 20 bps cost",
+   "t-statistic of the 5-day net excess returns above 3.0, computed on DAILY means (one number per signal day), not on the signals of a day",
+   "hit rate at 5 days above 51%",
+   "positive mean net excess in BOTH chronological halves of the scored signals",
+   "fewer than 10% of signals unscorable 30 trading days after their horizon"
+  ],
+  "reported_not_criteria": [
+   "1 and 21 day results",
+   "results by VIX above or below its trailing 1-year median"
+  ]
+ },
+ "known_limits": [
+  "These setups are textbook rules that many people trade; any edge is likely already arbitraged away on large caps, so the prior is a result near zero.",
+  "Signals of one day are strongly correlated (same market move), so the test uses daily means and needs about six months of scored days.",
+  "The repo's own universe is about 5,900 US stocks; this test uses 501 large caps, which is a different population. A pass would not carry over to small caps.",
+  "The cap of 10 per source per day (highest dollar volume) can differ from what a person scanning the whole list would pick.",
+  "The universe is today's S&P 500, so stocks that later leave the index are still traded: fine for a forward test."
+ ],
+ "if_fail": "Report each failing setup as a failure and stop spending effort on it.",
+ "if_pass": "Not proof and not real money: a second independent period, a realistic-size execution check, then evidence/gate.json."
+}
