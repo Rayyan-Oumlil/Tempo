@@ -1,0 +1,40 @@
+{
+ "_note": "Pre-registered 2026-12-02, BEFORE tempo.orb recorded any trade and before any return of this rule was seen. Do not edit to fit a result. To change a rule, add a dated entry to docs/research/log.md saying why, then edit.",
+ "purpose": "Does the opening-range breakout rule published in the open-source day-trader-skill repo (github.com/Jakeschincariol/day-trader-skill, trader-scanner and trader-exit) make money after costs on liquid US stocks? The repo shows its mechanics on one stock and no forward result; its own Time Machine reading of that example was 'close to a coin flip'. Tempo rebuilds the rule from its description; no code from the repo runs here.",
+ "source_name": "orb_v1",
+ "data": "IBKR 5-minute TRADES bars, regular hours, read-only, for the 100 most liquid names of evidence/universe_sp500_20261111.txt (20-day average dollar volume, close at least 5.00 USD), frozen in evidence/orb_universe_20261202.txt before any trade is recorded; SPY 5-minute bars for the market leg.",
+ "event_rule": "Opening range = the first three 5-minute bars (09:30, 09:35, 09:40). Range high = highest high of those bars, range low = lowest low, midpoint = their average.",
+ "signal_rule": "Long only. The trigger is the first 5-minute bar starting from 09:45 up to and including 10:55 whose CLOSE is above the range high. A close exactly at the range high is not a breakout. One trade per symbol per day. No trigger by 11:00 ET: no trade.",
+ "entry": "The OPEN of the 5-minute bar after the trigger bar (a price a person could have got; the repo's example uses the trigger bar's close). If the entry open is at or below the stop, no trade (gapped through).",
+ "stop_and_target": "Stop = the range midpoint. R = entry - stop. Target = entry + 1 R. When one 5-minute bar touches both, the stop counts (the cautious reading). A stop or target fills at its own price.",
+ "exit": "Stop or target as above, else the OPEN of the last 5-minute bar of the session (15:55 ET; 12:55 on early-close days).",
+ "data_integrity": "A day with any missing 5-minute bar between 09:30 and the exit bar needed by the rule is skipped and counted, never filled with a guess. Every decision uses only bars that had closed, so replaying the day after the close cannot look ahead. Trades are written after the close (not live), which the known_limits say plainly.",
+ "cost_assumption": "round_trip_cost 0.001 (10 bps), subtracted from every trade.",
+ "market_adjustment": "net excess = net return - SPY return from the open of the entry bar to the open of the exit bar (beta taken as 1: no intraday beta history exists).",
+ "primary_measure": "One number per trading day: the mean net excess of that day's trades. Breakouts on one day are driven by the same market move, so the test counts days, not trades.",
+ "multiplicity": "About nine ledger sources run at once; this one uses t above 2.8 (Bonferroni, one-sided 5%).",
+ "full_test": {
+  "minimum_trading_days": 60,
+  "reading_allowed_from_days": 30,
+  "pass_all_of": [
+   "mean daily net excess above 0.10% after the 10 bps cost",
+   "t-statistic of the daily means above 2.8",
+   "hit rate (net excess above zero) above 50%",
+   "positive mean in BOTH chronological halves of the days"
+  ],
+  "reported_not_criteria": [
+   "mean R multiple and the split of exits (target, stop, close)",
+   "results by weekday and by VIX above or below its trailing median"
+  ]
+ },
+ "known_limits": [
+  "Signals are replayed after the close from saved bars, not recorded live, so the usual ledger proof of 'nothing known later' is replaced by the rule being fully mechanical and using only closed bars.",
+  "A stop or target is assumed to fill at its price. In a fast market it fills worse; the 10 bps cost is the only allowance.",
+  "Entry at the next bar's open ignores the bid-ask spread inside the bar.",
+  "SPY adjustment uses beta 1; high-beta stocks will look better on up-market days and worse on down days.",
+  "The universe is today's 100 most liquid S&P 500 names, a good place for a breakout rule to work and not a test of small caps.",
+  "100 symbols is a sample of the idea. A pass would not mean it works on thousands of charts as the repo advertises."
+ ],
+ "if_fail": "Report it as a failure and stop spending effort on opening-range breakouts.",
+ "if_pass": "Not proof and not real money: a second independent period, a spread-aware execution check, then evidence/gate.json."
+}
